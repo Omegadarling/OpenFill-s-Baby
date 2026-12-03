@@ -5,7 +5,7 @@ All notable changes to OpenFill for PhotoCraft are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.28.0] - 2026-12-03
 
 This release makes Qwen's removals work far more often and protects an edit from a document that changed while it ran. The star ratings come from independent AI raters, who saw the results shuffled together without knowing which method made which, two raters per result and a third where they differed by two stars or more; they are not ratings by users. A new set of 24 scenes that nothing was tuned on was made for before-and-after checks.
 
