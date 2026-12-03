@@ -36,6 +36,7 @@ from openfill import png
 from openfill.backend import GenerationCancelled
 from openfill.geometry import Rect, flatten_over_mean, plan_native_removal
 
+from . import qwen_guide
 from .control import ControlClient, ControlError
 from .local_removal import (
     SMOOTH_DIRECTIONS,
@@ -417,14 +418,11 @@ class PhotoCraftBridge:
         guide.save(buffer, format="PNG", compress_level=1)
         return buffer.getvalue()
 
-    def removal_locator(self, size, rgba: bytes, mask: bytes) -> bytes:
-        """Mark the selected object for an instruction editor while retaining its scene context."""
-        source = Image.frombytes("RGBA", size, rgba).convert("RGB")
-        tint = Image.frombytes("L", size, mask).point(lambda value: round(value * 0.6))
-        marked = Image.composite(Image.new("RGB", size, (255, 32, 64)), source, tint)
-        buffer = _io.BytesIO()
-        marked.save(buffer, format="PNG", compress_level=1)
-        return buffer.getvalue()
+    def removal_locator(self, size, rgba: bytes, mask: bytes, selection: bytes | None = None) -> bytes:
+        """The guide an instruction editor (Qwen) gets for a removal: the place ``mask`` (the prepared removal mask)
+        clears filled from its surroundings and outlined in red (``qwen_guide``; it asks with ``qwen_guide.PROMPT``).
+        ``selection`` is the selection before it was prepared."""
+        return qwen_guide.guide(size, rgba, mask, selection)
 
     render_removal_views = staticmethod(render_views)
 

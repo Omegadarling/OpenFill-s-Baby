@@ -26,7 +26,7 @@ from openfill.progress import parse_preview_frame
 from openfill.remote_models import H3_IMAGE_ID
 from openfill.supervisor import process_name
 
-from . import cast, edit_plan, removal_plan
+from . import cast, edit_plan, removal_plan, selection_advice
 from .bridge import PCImage, PCLayer, PhotoCraftBridge
 from .control import ControlClient, ControlError
 from .edit_plan import AUTO_EDIT
@@ -40,6 +40,12 @@ from .selection_advice import SelectionSampler, live_selection_key, selection_ke
 NO_SELECTION = "Select an area first: Marquee, Lasso or Object Selection. Select > All works on the whole image."
 TEXTURE_LABEL = "Local background repair"
 REMOVE_SELECTION = "Select the object and its shadow, leaving some background outside the selection."
+DOCUMENT_CHANGED = "The document changed while generating. Review your selection before retrying."
+# How long a job's check waits once for the menu watcher (menu.Watcher.interval 0.4 s) to take out the step a pick of
+# OpenFill's entry left, before it calls a changed revision a change.
+PICK_SETTLE = 0.6
+# Automatic Remove's note when the method that failed or left the object was the last one it had for the selection.
+LAST_METHOD = "No method that rated best for a selection this size is left to try."
 
 
 @dataclass
@@ -292,7 +298,9 @@ class Service:
             return {"connected": False, "error": str(err)}
 
     def removal_advice(self, available):
-        """Read pixels locally and resolve the result against this panel's visible remover inventory."""
+        """Read pixels locally and resolve the result against this panel's visible remover inventory. Automatic where
+        this engine has a rated method for the selection that was made (``_automatic``), saying how many repairs it
+        makes for a selection of each size (``removal_plan.tip``)."""
         if self.busy() or self.layers:
             return {
                 "status": "paused",
@@ -300,18 +308,19 @@ class Service:
             }
         snapshot = self.photocraft()
         app = self.app_for("remove")
-        first = removal_plan.first_method(set(available))
+        first, share = self._automatic(set(available), snapshot)
         if first is not None:
             key = snapshot.get("selectionKey") or ""
             existing = app.settings.remote_fibo
             managed = None if existing else next((i for i in ("lama-big", "mat-places512") if i in available), None)
+            tip = removal_plan.TIP if share is None else removal_plan.tip(set(available), _older_name(app, available))
             return {
                 "status": "ready" if key else "empty",
                 "key": key,
                 "method": AUTO_REMOVAL,
                 "displayMethod": "default" if first == managed else first,
                 "source": app.settings.fibo_source if existing else "",
-                "tip": removal_plan.TIP if key else "Select the object and any shadow you want removed.",
+                "tip": tip if key else "Select the object and any shadow you want removed.",
             }
         if app.settings.remote_fibo and H3_IMAGE_ID in available and H3_IMAGE_ID not in app.settings.hidden_models:
             key = snapshot.get("selectionKey") or ""
@@ -329,6 +338,17 @@ class Service:
             result.update(recommend(result.pop("features"), available, existing))
             result["source"] = app.settings.fibo_source if existing else ""
         return result
+
+    def _automatic(self, available, snapshot: dict[str, Any] | None = None) -> tuple[str | None, float | None]:
+        """(the method Automatic starts with on this engine, the share of the picture it was planned for), or (None, ...)
+        where the older advice applies. Where the rated methods installed here make the rated plan for every size of
+        selection, the share is None, as in 0.27.0. Elsewhere the selection that was made decides, by its bounds until
+        the removal reads the selection itself (``_remove_auto``)."""
+        first = removal_plan.first_method(available)
+        if first is not None:
+            return first, None
+        share = selection_share(self.photocraft() if snapshot is None else snapshot)
+        return (None if share is None else removal_plan.first_method(available, share)), share
 
     def selection_preview(self, key, *, show_mask=False):
         with self._operation_lock:
@@ -448,7 +468,7 @@ class Service:
             if removing and params.get("removal", "default") in ("", "default", None):
                 shown = {entry.id for entry in app.installed_models("remove")} - set(app.settings.hidden_models)
                 params["removal"] = TEXTURE_REMOVAL
-                if removal_plan.first_method(shown) is not None:
+                if self._automatic(shown)[0] is not None:
                     params["removal"] = AUTO_REMOVAL  # the rated plan, as the panels' Automatic uses it
                 elif H3_IMAGE_ID in shown:
                     params["removal"] = H3_IMAGE_ID
@@ -555,6 +575,7 @@ class Service:
 
     def _job(self, kind: str, p: dict[str, Any]) -> None:
         image = None
+        self._guard = None  # what the steps of this job check its document against (_check_document)
         app = getattr(self, "_job_app", self.app)
         if (
             app is self.app
@@ -597,7 +618,16 @@ class Service:
             if image is not None:
                 self.bridge.track(image)
                 base = self.bridge.history(image)
-            revision = self.bridge._revision(image) if previous or (kind == "fill" and p.get("remove")) else None
+            # Every job that leaves its document alone until the result goes in is checked against it before then
+            # (_same_document): a first Edit too, not only a removal or added results. Nothing such a job does changes
+            # what is compared: Automatic Edit's room, the shadow a removal takes and auto feather live in the job
+            # (PCImage.widened, the mask bytes), and the canvas is read through a copy. An expand is left out: it
+            # changes the canvas itself, round by round.
+            revision = self._revision_now(image) if image is not None and kind != "expand" else None
+            # A first Edit is also held to its tab, as Select is: another document brought to the front stops it. A
+            # removal and added results go into their own document wherever the artist is, as they did before.
+            front = kind == "fill" and not p.get("remove") and not previous
+            self._guard = (image, revision, front) if revision is not None else None
             if p.get("adviceKey") and live_selection_key(self.client) != p["adviceKey"]:
                 raise RuntimeError("The selection changed before removal started. Review the updated suggestion.")
             if previous and (
@@ -609,7 +639,7 @@ class Service:
             model = str(p.get("model") or "active")
             if kind == "fill" and p.get("remove"):
                 layers = self._remove(image, p, seed, variations)
-                if p.get("removal") == AUTO_REMOVAL:
+                if p.get("removal") == AUTO_REMOVAL and not getattr(self, "_removal_older", ""):
                     with self.state.lock:
                         self.state.removal_summary = _joined([layer.label for layer in layers])
                 elif 0 < len(layers) < variations:
@@ -673,11 +703,11 @@ class Service:
                 raise RuntimeError(f"unknown job {kind}")
             done_text = self.state.text or "Done"
             if image is not None:
+                # Checked before the commit begins, so a Cancel pressed meanwhile is honoured, not refused for a result
+                # the check may still drop.
+                if revision is not None and not self._same_document(image, base, revision, front):
+                    raise RuntimeError(DOCUMENT_CHANGED)
                 self._begin_commit()
-                if revision is not None and (
-                    self.bridge.history(image) != base or self.bridge._revision(image) != revision
-                ):
-                    raise RuntimeError("The document changed while generating. Review your selection before retrying.")
                 if previous:
                     for number, layer in enumerate(layers or (), start=len(previous) + 1):
                         label = re.sub(r" \(\d+\)$", "", layer.name)
@@ -696,8 +726,9 @@ class Service:
             self.layers = previous + list(layers or [])
             self._choice_kind = kind if self.layers else ""
             if kind == "fill" and p.get("remove") and not previous:
-                self._choice_info = {"automatic": p.get("removal") == AUTO_REMOVAL, "share": getattr(self, "_removal_share", None),
-                                     "cast": getattr(self, "_cast_words", "")}
+                # Repairs Automatic left to the older advice's method (_remove_auto) are not Automatic's in this log.
+                self._choice_info = {"automatic": p.get("removal") == AUTO_REMOVAL and not getattr(self, "_removal_older", ""),
+                                     "share": getattr(self, "_removal_share", None), "cast": getattr(self, "_cast_words", "")}
             elif kind == "fill" and not previous:
                 self._choice_info = {"edit": True, "automatic": model == AUTO_EDIT,
                                      "share": getattr(self, "_edit_share", None) if model == AUTO_EDIT else None}
@@ -724,6 +755,7 @@ class Service:
                 else:
                     self.state.message = describe_error(err)
         finally:
+            self._guard = None
             if image is not None:
                 self.bridge.discard(image)  # whatever did not reach the document is dropped
             with self.state.lock:
@@ -737,6 +769,46 @@ class Service:
                 raise GenerationCancelled("cancelled before the result was added to PhotoCraft")
             self.state.committing = True
 
+    def _same_document(self, image: PCImage, base: list[str] | None, revision: int, front: bool) -> bool:
+        """Whether the job's document is as the job found it: the same revision and history and, for ``front`` (a first
+        Edit), still the one in front. A layer moved, a selection drawn, an Undo followed by another step (the same
+        history labels, a later revision) or, for ``front``, another tab brought forward all say no. ``history`` comes
+        last: it brings the document to the front, so where the tab says no, the artist's tab stays in front."""
+        return self._unchanged(image, revision, front) and _history_holds(self.bridge.history(image), base)
+
+    def _unchanged(self, image: PCImage, revision: int, front: bool) -> bool:
+        """The same revision and, for ``front``, still the document in front: both read without bringing it forward
+        (``_revision`` finds it again by its tab and name). A pick of Filter > Plug-ins > OpenFill, made to bring the
+        panel forward, is not a change (``_revision_now``); one the watcher has not taken out yet is waited for once."""
+        if self._revision_now(image) != revision:
+            if getattr(self, "watcher", None) is None:
+                return False
+            time.sleep(PICK_SETTLE)
+            if self._revision_now(image) != revision:
+                return False
+        if not front:
+            return True
+        shown = self.bridge.active_image()
+        return shown is not None and (shown.index, shown.name) == (image.index, image.name)
+
+    def _revision_now(self, image: PCImage) -> int:
+        """The document's revision less how far picks of OpenFill's menu entry moved it (the step a pick leaves and its
+        deletion, ``menu.Watcher.own_revisions``): what the artist and OpenFill's jobs did to it. Every revision a job,
+        Keep or More compares is read this way, so a pick made to bring the panel forward changes none of them."""
+        revision = self.bridge._revision(image)   # first: finding the document again updates its tab index
+        watcher = getattr(self, "watcher", None)
+        own = watcher.own_revisions(image.index, image.name) if watcher is not None else 0
+        return revision - own if own else revision
+
+    def _check_document(self) -> None:
+        """Between the steps of a job (after the shadow look-up, before each method or model of an automatic one): stop
+        it when its document changed, or another tab came forward during a first Edit. Then the remaining steps do not
+        spend the engine on a result that could not go in, and a tab switch is seen before the next step reads the
+        document, which brings it back to the front (``PCImage._inspect``). The history waits for the commit check."""
+        guard = getattr(self, "_guard", None)
+        if guard is not None and not self._unchanged(*guard):
+            raise RuntimeError(DOCUMENT_CHANGED)
+
     # Remove values of older menus (saved in the panel's settings): LaMa or MAT alone, and the
     # two-pass "LaMa + a generation model", which LaMa at full resolution replaced.
     OLD_REMOVALS = {"lama": "lama-big", "mat": "mat-places512"}
@@ -745,11 +817,12 @@ class Service:
         """Stage texture or model-based removal through the usual variation and commit path."""
         app = getattr(self, "_job_app", self.app)
         how = str(p.get("removal") or "default")
-        self._removal_share = None
+        self._removal_share, self._removal_older = None, ""
         self._cast_words, self._cast_missed = "", ""
         if p.get("cast", True):
             self._take_cast_along(image, app, how)
             self._take_rim_along(image)
+            self._check_document()  # the look-up can take a while, an engine start more
         if how == AUTO_REMOVAL:
             layers = self._remove_auto(image, app, seed, variations)
         else:
@@ -786,7 +859,7 @@ class Service:
                     self.state.text = str(text)
 
             select_app = self.app_for("select")
-            start = self._may_start(select_app, app, how, selection)
+            start = self._may_start(select_app, app, how, selection, visible)
             # Asked as before unless it may start the engine, so a look-up that may not is the courtesy it always was.
             options = {"start": True, "progress": starting} if start else {}
             ask, segment = self.selection.model.questions(select_app, cancelled, cast.SECONDS, **options)
@@ -818,7 +891,7 @@ class Service:
         self.app.log.info("cast: added the %s of %r", found.words, found.name)
 
     @staticmethod
-    def _may_start(select_app, app, how: str, selection) -> bool:
+    def _may_start(select_app, app, how: str, selection, visible=None) -> bool:
         """Whether the shadow look-up may start the selection engine: only when it is the engine this removal runs
         on (Select not routed elsewhere: ``app_for`` gives the same app for both) and the removal needs it, so it
         starts moments later anyway. Never before Local, which needs no engine, nor for an engine only the look-up
@@ -827,14 +900,18 @@ class Service:
             return False
         if how != AUTO_REMOVAL:
             return True
-        # Automatic needs the engine when a method it tries for a selection this size is installed there, besides Local.
+        # Automatic needs the engine when a method it tries for a selection this size is installed there, besides Local;
+        # where none is, when the method the older advice gives it runs there (``_older_method``, which needs the canvas).
         try:
             share = sum(level * count for level, count in enumerate(selection.histogram())) / 255 / (selection.width * selection.height)
             hidden = set(app.settings.hidden_models)
             available = {entry.id for entry in app.installed_models("remove") if entry.id not in hidden}
+            tried = removal_plan.rated(share, available)
+            if not tried and visible is not None:
+                tried = [_older_method(app, available, visible, selection)]
         except Exception:  # noqa: BLE001 - cannot tell: never start an engine for the look-up alone
             return False
-        return any(method != TEXTURE_REMOVAL for method, _count in removal_plan.steps(share, available))
+        return any(method != TEXTURE_REMOVAL for method in tried)
 
     def _take_rim_along(self, image: PCImage) -> None:
         """Add what is left of the object just outside the selection: its shaded edge and contact shadow, which the
@@ -895,8 +972,8 @@ class Service:
             return ""
 
     def _remove_auto(self, image: PCImage, app, seed: int, variations: int) -> list:
-        """Two repairs from the methods that rated best for a selection this size. A repair that
-        leaves the object in place, or a method that fails, gives way to the next one. Nothing
+        """Two repairs from the methods that rated best for a selection this size, or as many as the ones installed
+        here make. A repair that leaves the object in place, or a method that fails, gives way to the next one. Nothing
         reaches the document until every repair is staged, so each method sees the original picture."""
         from .removal_check import object_remains
 
@@ -908,7 +985,20 @@ class Service:
         self._removal_share = round(share, 5)
         hidden = set(app.settings.hidden_models)
         available = {entry.id for entry in app.installed_models("remove") if entry.id not in hidden}
+        if not removal_plan.rated(share, available):
+            # The advice planned by the selection's bounds; read here, it is a size none of the rated methods installed
+            # on this engine is for. The older advice applies to it, as it did before Automatic planned per selection.
+            how = self._removal_older = _older_method(app, available, visible, selection)
+            layers = self._remove_with(image, app, how, seed, variations)
+            self._notice(f"This selection covers {removal_plan.percent(share)} of the picture, and none of the methods that "
+                         "rated best for one that size is installed here, so Automatic used "
+                         f"{removal_plan.short_label(how, self._method_name(app, how))}.")
+            return layers
+        plan = removal_plan.steps(share, available)
+        told = removal_plan.size_notice(share, available)   # fewer repairs than a selection of another size gets
         wanted = max(removal_plan.RESULTS, variations)
+        # What the progress line counts: no more repairs than the methods installed for this size can make.
+        planned = min(wanted, sum(count for _method, count in plan))
         kept: list[PCLayer] = []
         doubtful: list[PCLayer] = []
         notes: list[str] = []
@@ -928,12 +1018,14 @@ class Service:
         rejected = [layer for layer in smooth if object_remains(visible, selection, layer)]
         smooth = [layer for layer in smooth if layer not in rejected]
         image.layers = [layer for layer in image.layers if layer not in rejected]
-        for method, count in removal_plan.steps(share, available):
+        for position, (method, count) in enumerate(plan):
             if len(kept) >= wanted:
                 break
+            self._check_document()
             label = removal_plan.short_label(method, self._method_name(app, method))
+            last = position == len(plan) - 1   # its note then promises no next method
             with self.state.lock:
-                self.state.stage = (len(kept), wanted)
+                self.state.stage = (len(kept), planned)
             try:
                 staged = self._remove_with(image, app, method, seed, min(count, wanted - len(kept)))
             except GenerationCancelled:
@@ -942,13 +1034,13 @@ class Service:
                 if self.state.cancel_requested:
                     raise
                 staged, failure = [], failure or err
-                notes.append(
-                    f"{label} could not make a repair ({describe_error(err)}). Automatic went on to the next method."
-                )
+                notes.append(f"{label} could not make a repair ({describe_error(err)}). "
+                             + (LAST_METHOD if last else "Automatic went on to the next method."))
             image.pending, image.pending_group = [], ""  # held here until every repair is ready
             left = [layer for layer in staged if object_remains(visible, selection, layer)]
             if left:
-                notes.append(f"{label} left the object in place, so Automatic went on to the next method.")
+                notes.append(f"{label} left the object in place. {LAST_METHOD}" if last
+                             else f"{label} left the object in place, so Automatic went on to the next method.")
             doubtful.extend(left)
             kept.extend(layer for layer in staged if layer not in left)
         if not kept and doubtful and not smooth:
@@ -958,7 +1050,7 @@ class Service:
         if not kept:
             # Nothing to show: the first method's own reason (no selection, no background left) says why.
             raise failure or RuntimeError("No removal method made a repair. Choose a Method and try again.")
-        for note in notes:
+        for note in [told, *notes] if told else notes:
             self._notice(note)
         image.layers = [layer for layer in image.layers if layer in kept or layer not in doubtful]
         for index, layer in enumerate(kept):
@@ -1005,6 +1097,7 @@ class Service:
             if count < 1:
                 break
             label = step.label or edit_plan.short_label(step.model, self._method_name(app, step.model))
+            self._check_document()
             with self.state.lock:
                 self.state.stage = (len(kept), wanted)
             try:
@@ -1181,7 +1274,7 @@ class Service:
                 self.bridge.collapse(image, len(base), self.state.title or "OpenFill")
                 self._collapsed = True
                 after = self.bridge.history(image)
-            self._expected_revision = self.bridge._revision(image)
+            self._expected_revision = self._revision_now(image)
             self._job_base, self._expected_history = base, after
         except ControlError as err:
             self.app.log.warning("the job's steps were not made one: %s", err)
@@ -1271,7 +1364,7 @@ class Service:
         again when the variations are still (or again) the job's last step."""
         try:
             self._expected_history = self.bridge.history(self.image)
-            self._expected_revision = self.bridge._revision(self.image)
+            self._expected_revision = self._revision_now(self.image)
         except ControlError:
             self._expected_history = []
             self._expected_revision = None
@@ -1282,10 +1375,8 @@ class Service:
         if not self._expected_history or self.image is None:
             return False
         try:
-            return (
-                self.bridge.history(self.image) == self._expected_history
-                and self.bridge._revision(self.image) == self._expected_revision
-            )
+            return (self.bridge.history(self.image) == self._expected_history
+                    and self._revision_now(self.image) == self._expected_revision)
         except ControlError:
             return False
 
@@ -1325,6 +1416,55 @@ def _choices(app, **options):
     if getattr(type(app), "choosing", None) is None:
         return contextlib.nullcontext()
     return app.choosing(**options)
+
+
+def _history_holds(now: list[str], base: list[str]) -> bool:
+    """Whether the history ``now`` is ``base`` as a job found it, or that with its oldest states dropped: PhotoCraft
+    keeps a limited number of states (50 by default) and drops the oldest when a step is added, also the step of a
+    menu pick that OpenFill's watcher takes out again. The revision, read net of those picks, tells real changes."""
+    if now == base:
+        return True
+    dropped = len(base) - len(now)
+    return 0 < dropped < len(base) and now == base[dropped:]
+
+
+def selection_share(snapshot: dict[str, Any]) -> float | None:
+    """The share of the picture inside the selection's bounds, from what the panels know of the document (``photocraft``):
+    the most the selection can cover, known without reading it. None without a selection."""
+    try:
+        document, bounds = snapshot.get("document") or {}, snapshot.get("selection")
+        width, height, area = int(bounds[2]), int(bounds[3]), int(document["width"]) * int(document["height"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0 or area <= 0:
+        return None
+    return min(1.0, width * height / area)
+
+
+def _older_name(app, available) -> str:
+    """The short name of the method ``_older_method`` gives, where it is known before the canvas is read (H3), for the
+    advice to name; else "" (the colours and edges around the selection decide it)."""
+    shown = H3_IMAGE_ID in available and H3_IMAGE_ID not in app.settings.hidden_models
+    return removal_plan.short_label(H3_IMAGE_ID) if app.settings.remote_fibo and shown else ""
+
+
+def _older_method(app, available, visible, selection) -> str:
+    """The method the older advice gives a selection where none of the rated methods is installed for one its size:
+    H3 on an engine that shows it, else the one the colours and edges around the selection suggest (``recommend``,
+    measured here on the job's own copy of the canvas instead of the panel's samples)."""
+    if app.settings.remote_fibo and H3_IMAGE_ID in available:
+        return H3_IMAGE_ID
+    try:
+        left, top, right, bottom = selection.getbbox()
+        rgba = visible if visible.mode == "RGBA" else visible.convert("RGBA")   # no copy of the whole canvas for ~150 pixels
+
+        def pixel(x, y):
+            return tuple(value / 255 for value in rgba.getpixel((x, y)))
+
+        features = selection_advice.inspect_pixels(rgba.size, (left, top, right - left, bottom - top), pixel)
+    except Exception:  # noqa: BLE001 - nothing to measure: Local needs no engine and always has a repair
+        return TEXTURE_REMOVAL
+    return recommend(features, available, app.settings.remote_fibo)["method"]
 
 
 def _joined(labels: list[str], noun: str = "repairs") -> str:

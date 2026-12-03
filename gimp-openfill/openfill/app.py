@@ -827,6 +827,14 @@ class App:
         "lighting and color as the area around it, nothing added"
     )
     REMOVAL_NEGATIVE = "object, button, logo, text, watermark, person, blurry, smudge, artifacts, seam"
+    # Qwen Image 2.1's removal: the host's guide (``io.removal_locator``) shows the object's place cleared and outlined
+    # in red. With the object only tinted red, Qwen left it in place far more often.
+    QWEN_REMOVAL_PROMPT = (
+        "Edit the first photograph. The second photograph outlines the place of the unwanted foreground object in red and "
+        "shows that place cleared. Remove the object inside the red outline completely from the first photograph, revealing "
+        "the scene behind it. Continue the existing background surfaces, shapes, edges and lighting across the gap. "
+        "The red outline is only a guide and must not appear in the result. Return the clean photograph."
+    )
 
     def removal_model_available(self) -> cat.ModelEntry | None:
         """An installed prompt-free removal model (LaMa/MAT), best first."""
@@ -1098,11 +1106,7 @@ class App:
         elif flux3_removal:
             prompt, negative = workflow.FLUX3_REMOVAL_PROMPT, ""
         elif qwen_removal:
-            prompt = (
-                "Edit the first photograph. The second photograph marks the unwanted foreground object with translucent red paint. "
-                "Remove the marked object completely from the first photograph, revealing the scene behind it. "
-                "Continue the existing background surfaces, shapes, edges and lighting across the gap. Return the clean photograph."
-            )
+            prompt = self.QWEN_REMOVAL_PROMPT
             negative = ""
         elif removal_intent:
             # Empty prompt on a generation model: ask for background, not "anything".
@@ -1147,12 +1151,13 @@ class App:
         mask_png, mask_raw = self.io.export_selection_mask(image, ctx)
         if remote_removal and 0 not in mask_raw:
             raise BackendError("Leave some background outside the selection so OpenFill can reconstruct it.")
+        selection_raw = mask_raw   # the selection as drawn, before a removal prepares it
         if remote_removal:
             mask_raw = self.io.prepare_removal_mask(ctx.size, mask_raw)
             mask_png = png.encode(ctx.width, ctx.height, mask_raw, 1)
         layer_mask = mask_raw if remote_removal else None
         if qwen_removal:
-            reference_images = (self.io.removal_locator(ctx.size, image_rgba, mask_raw),)
+            reference_images = (self.io.removal_locator(ctx.size, image_rgba, mask_raw, selection_raw),)
         if selection_edit and auto_feather and auto_feather_percent > 0:
             from .auto_feather import feather_selection
 

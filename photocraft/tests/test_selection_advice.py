@@ -25,6 +25,7 @@ class AdviceTests(unittest.TestCase):
 
         service = Mock(layers=[])
         service.busy.return_value = False
+        service._automatic = lambda available, snapshot=None: Service._automatic(service, available, snapshot)
         app = service.app_for.return_value
         app.settings.remote_fibo, app.settings.fibo_source, app.settings.hidden_models = True, "studio", []
         service.photocraft.return_value = {"selectionKey": "stroke"}

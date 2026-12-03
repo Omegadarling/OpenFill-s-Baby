@@ -1326,6 +1326,7 @@ class ServiceRemoveTests(unittest.TestCase):
         # Remove first takes the object's shadow, reflection and rim along; test_cast and test_rim cover those.
         stub._take_cast_along = lambda image, app, how: None
         stub._take_rim_along = lambda image: None
+        stub._check_document = lambda: None  # test_first_edit_revision covers the document check
         image = SimpleNamespace(pending_group="g")
         layers = Service._remove(stub, image, {"removal": removal} if removal is not None else {}, 5, 2)
         self.assertEqual(len(calls), 1)  # one pass, never LaMa then a second model

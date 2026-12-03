@@ -47,8 +47,9 @@ _ROREM = _tip(
     "about 6 s; needs 8 GB.",
 )
 _QWEN_REMOVE = (
-    "For Remove: rebuilds hidden shapes such as a wheel or an eye (2.3 stars overall). It left the object in place "
-    "in about half of the test repairs, so include the shadow and some background in the selection."
+    "For Remove: rebuilds hidden shapes such as a wheel or an eye. It is shown the object's place cleared and outlined "
+    "in red, and left the object in place on 8 of 33 new test pictures (22 when the object was only tinted red); a "
+    "faint ghost can remain, so include the shadow and some background in the selection."
 )
 _LAMA = _tip(
     "LaMa: a small prompt-free inpainter that continues the surrounding pattern (2.3 stars).",
@@ -78,7 +79,8 @@ METHODS = {
         "the better of two rated 4.2 stars (a 4 or 5 on three pictures in four), against 3.3 for RORem alone; a "
         "repair that leaves the object is replaced by the next method.",
         "takes longer than one method: about 35 s once a selection covers 1% of the picture and about a minute over "
-        "5%, where FLUX 3 runs first; needs RORem with FLUX 3, Qwen Lightning or LaMa on the engine.",
+        "5%, where FLUX 3 runs first; an engine with only some of RORem, FLUX 3, Qwen Lightning and LaMa makes the "
+        "repairs those rated for the selection's size can (the advice under Kind of removal says how many).",
     ),
 }
 
@@ -226,7 +228,11 @@ def model_tips(rows: Any) -> dict[str, str]:
 def scene_tip(label: str, scene: dict | None = None, method: str = "") -> str:
     """The tip for an entry of Kind of removal; ``method`` is the name the scene picks."""
     if label == AUTO:
-        return METHODS[AUTO_REMOVAL] + "\nWithout those methods it recommends one from the colours and edges around the selection."
+        return METHODS[AUTO_REMOVAL] + (
+            "\nWhere none of those methods is installed and shown for a selection that size, it uses H3 if the engine shows "
+            "it, else "
+            "recommends one from the colours and edges around the selection."
+        )
     if label == SCENE_PLACEHOLDER:
         return "Manual method: you choose the Method yourself, and one repair is made with it."
     if not scene:

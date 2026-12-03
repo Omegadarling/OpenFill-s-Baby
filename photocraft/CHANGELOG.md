@@ -5,6 +5,25 @@ All notable changes to OpenFill for PhotoCraft are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+This release makes Qwen's removals work far more often and protects an edit from a document that changed while it ran. The star ratings come from independent AI raters, who saw the results shuffled together without knowing which method made which, two raters per result and a third where they differed by two stars or more; they are not ratings by users. A new set of 24 scenes that nothing was tuned on was made for before-and-after checks.
+
+### Remove
+
+- **Qwen removes the object far more often.** Qwen gets the picture and a guide. The guide tinted the object red, and Qwen often left it in place. It now shows the object's place filled from its surroundings, with a red outline just outside the selection, and the red never reaches the result. On the 33 removals of the new scenes, Qwen left the object in place on 8 instead of 22; a faint ghost can remain. On 48 earlier test removals, the new guide was better on 17 and worse on 1 (2.8 stars against 2.0); of the 30 Qwen had failed, 8 results are now good (none before), and good results stayed as good. Qwen is Automatic Remove's third method and can be picked under **Method**.
+- **Automatic Remove works on engines with only some of the rated methods.** With FLUX 3 and Qwen, say, a selection of 1% or more gets FLUX 3 and Qwen and a smaller one Qwen's one repair, plus Local's on plain surroundings; the advice under **Kind of removal** says what each size gets. Where no rated method is installed and shown for the selection's size, the older advice's method runs (H3 if the engine shows it), with a notice. Engines with every method are unchanged.
+
+### Edit and the document
+
+- **A first Edit is stopped when its document changes while it generates**, as removals and added results already were: a layer moved, a selection drawn, an Undo followed by another step, or another document brought to the front stops the result before it goes in. Automatic jobs check between their steps, so steps after a change no longer run for nothing, and a Cancel pressed while a finished job checks its document is honoured. Text to Image into a layer is checked too; Expand still is not (it changes its own canvas round by round).
+- **Picking Filter > Plug-ins > OpenFill to bring the panel forward is not a change.** The step the entry leaves is taken out again, which moved the document's revision; a job, Keep, Discard and More now allow for that, also after a tab before the document is closed. Before, such a pick dropped a removal's result, and a pick before Keep or More made OpenFill treat the document as changed. On a document at PhotoCraft's limit of history states, the oldest state the pick drops is no longer taken for a change.
+
+### Measured
+
+- On the 58 removals and edits of the new scenes, every Automatic result is the same as 0.27.0's, pixel for pixel.
+- Tried and not built: moving an edit back where the model shifted it (better on 4 of 31 shifted results, worse on 1), FLUX 3's edge-colour fix on RORem (worse on 4 of 36), asking the selection model whether a removed object is gone (catches 2 of 10 leftovers, flags 3 of 80 good repairs), asking it again on full-resolution tiles for thin things (worse overall), and a FLUX 3 pass over RORem's repair against its blur (blurrier).
+
 ## [0.27.0] - 2026-11-26
 
 This release adds Automatic Edit, removes an object's shadow and reflection with it, and brings an object's attached parts into a selection. Where it says so, the star ratings come from independent AI raters: they saw the results of 0.27.0 and of an earlier build shuffled together without knowing which was which, two raters per result and a third where they differed by two stars or more, after seeing hand ratings of other results for the same pictures to learn the scale. The other figures are hand ratings or by-eye judgments from before-and-after sheets, as noted.

@@ -215,6 +215,8 @@ class Watcher:
     info: DocInfo = field(default_factory=DocInfo)
     lock: threading.Lock = field(default_factory=threading.Lock)
     _seen: dict[tuple[int, str], int] = field(default_factory=dict)
+    # How far the steps OpenFill's entries leave, and their deletion, moved each document's revision (own_revisions).
+    _own: dict[tuple[int, str], int] = field(default_factory=dict)
     _stop: threading.Event = field(default_factory=threading.Event)
 
     def start(self) -> None:
@@ -226,6 +228,27 @@ class Watcher:
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             return self.info.snapshot()
+
+    def own_revisions(self, index: int, name: str) -> int:
+        """How far picks of OpenFill's entries have moved this document's revision so far: each pick leaves a step and
+        the watcher deletes it (``poll``), which changes the revision but not the document. A job that compares the
+        revision with the one it started from (``Service._unchanged``) allows for this."""
+        with self.lock:
+            return self._own.get((int(index), str(name)), 0)
+
+    def _follow(self, docs) -> None:
+        """Keep each document's pick count with it when its tab moves (a tab before it closed): a count whose
+        (index, name) is no longer open goes to the one open document of that name that has none; a closed
+        document's count is dropped."""
+        with self.lock:
+            if not self._own:
+                return
+            open_now = {(int(d["index"]), str(d.get("name"))) for d in docs if d.get("index") is not None}
+            for key in [key for key in self._own if key not in open_now]:
+                count = self._own.pop(key)
+                moved = [other for other in open_now if other[1] == key[1] and other not in self._own]
+                if len(moved) == 1:
+                    self._own[moved[0]] = count
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -241,6 +264,7 @@ class Watcher:
         ui = self.client.call("ui.inspect")
         session = ui.get("session") or {}
         docs = session.get("documents") or []
+        self._follow(docs)
         active = next((d for d in docs if d.get("index") == session.get("active")), None)
         if active is None:
             with self.lock:
@@ -270,8 +294,11 @@ class Watcher:
         if history and history[-1] in LABEL_ACTION:
             picked = LABEL_ACTION[history[-1]]
             try:  # the entry changed nothing: take its step out of the history (and Redo)
+                seen = int(d.get("revision") or revision)   # with the entry's step
                 self.client.run("history.deleteState", state=len(history) - 1)
                 d = self.client.run("document.inspect") or d
+                with self.lock:   # the entry's step moved the revision by one, as every step does, and so did its deletion
+                    self._own[key] = self._own.get(key, 0) + 1 + max(0, int(d.get("revision") or seen) - seen)
             except ControlError:
                 pass
         bounds = d.get("selectionBounds") if d.get("hasSelection") else None

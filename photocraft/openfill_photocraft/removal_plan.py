@@ -4,9 +4,13 @@
 No single method wins on every picture, and no cheap measurement picks the better of two repairs
 reliably, so Automatic shows two and the artist chooses. Which two depends on how much of the picture
 is selected (``removal_table``). A repair that leaves the object in place is replaced by the next method.
+An engine with only some of the rated methods gets as many repairs as it can make for the selection that
+was made; where it has none for a selection that size, the older advice applies (``first_method``).
 """
 
 from __future__ import annotations
+
+import math
 
 from openfill.remote_models import (
     DEV_ID,
@@ -48,6 +52,7 @@ TIP = (
     "Automatic makes two repairs with the methods that rated best for a selection this size, and a third with "
     "Local where the surroundings are plain. Keep the best one."
 )
+NUMBERS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
 
 
 # What every engine removal runs with, whatever is saved. The ratings behind the table were made with the seam
@@ -76,11 +81,133 @@ def steps(share: float, available) -> list[tuple[str, int]]:
     return found
 
 
-def first_method(available) -> str | None:
-    """The method Automatic starts with on this engine, or None when the rated methods installed
-    here cannot make ``RESULTS`` repairs for every selection size (then the older advice applies)."""
-    shares = [0.0, *(below for below, _order in removal_table.SIZES[:-1])]
-    if any(sum(count for _method, count in steps(share, available)) < RESULTS for share in shares):
+def first_method(available, share: float | None = None) -> str | None:
+    """The method Automatic starts with on this engine, or None when the older advice applies. Without ``share``
+    that is when the rated methods installed here cannot make ``RESULTS`` repairs for every selection size. With
+    the share (0..1) of the picture a selection covers, one rated method installed for a selection that size is
+    enough: Automatic then makes as many repairs as this engine can for it (``repairs``)."""
+    if share is not None:
+        return next(iter(rated(share, available)), None)
+    sizes = _sizes()
+    if any(sum(count for _method, count in steps(size, available)) < RESULTS for size in sizes):
         return None
-    middle = shares[len(shares) // 2]
+    middle = sizes[len(sizes) // 2]
     return steps(middle, available)[0][0]
+
+
+def _sizes() -> list[float]:
+    """One share in each size of selection the table rates, smallest first."""
+    return [0.0, *(below for below, _order in removal_table.SIZES[:-1])]
+
+
+def rated(share: float, available) -> list[str]:
+    """The rated engine methods installed here for a selection covering ``share``, in the order Automatic tries them."""
+    return [method for method, _count in steps(share, available) if method != TEXTURE_REMOVAL]
+
+
+def made(share: float, available) -> tuple[list[str], int]:
+    """The rated methods that make Automatic's repairs for a selection covering ``share`` on this engine, in order, and
+    how many repairs they make: at most ``RESULTS``, with Local's on plain surroundings on top. The later methods in
+    ``rated`` stand in only for one that fails or leaves the object."""
+    methods, count = [], 0
+    for method, variations in steps(share, available):
+        if count >= RESULTS:
+            break
+        if method != TEXTURE_REMOVAL:
+            methods.append(method)
+            count += min(variations, RESULTS - count)
+    return methods, count
+
+
+def repairs(share: float, available) -> int:
+    """How many repairs from rated methods Automatic makes on this engine for a selection covering ``share``, at most
+    ``RESULTS``; Local's on plain surroundings comes on top. 0: none is installed, and the older advice applies."""
+    return made(share, available)[1]
+
+
+def by_size(available) -> list[tuple[float, float | None, list[str], int]]:
+    """``made`` for each size of selection the table rates, smallest first, neighbouring sizes with the same repairs
+    joined: (the share a size starts at, the share it ends below or None for the largest, the methods, the repairs)."""
+    groups: list[tuple[float, float | None, list[str], int]] = []
+    for index, low in enumerate(_sizes()):
+        high = removal_table.SIZES[index][0] if index < len(removal_table.SIZES) - 1 else None
+        methods, count = made(low, available)
+        if groups and (groups[-1][2], groups[-1][3]) == (methods, count):
+            groups[-1] = (groups[-1][0], high, methods, count)
+        else:
+            groups.append((low, high, methods, count))
+    return groups
+
+
+def percent(share: float) -> str:
+    """A share of the picture as the artist reads it: two figures, cut rather than rounded, so a selection just under a
+    size of the table never reads as that size (0.99%, not 1%)."""
+    value = share * 100
+    if value < 0.01:
+        return "under 0.01%"
+    places = max(0, 1 - math.floor(math.log10(value)))
+    return f"{math.floor(value * 10**places + 1e-9) / 10**places:g}%"
+
+
+def tip(available, older: str = "") -> str:
+    """Automatic's advice on this engine: ``TIP`` where it makes ``RESULTS`` repairs for a selection of any size, else
+    what it makes for each size. The panel knows only a selection's bounds, and the removal plans for the selection
+    itself, which a thin or round object covers less of and the shadow taken along more, so the advice names every
+    size. ``older`` is the method the older advice gives where no rated method is installed for a size ("" when the
+    colours and edges around the selection decide it)."""
+    groups = by_size(available)
+    if all(count >= RESULTS for _low, _high, _methods, count in groups):
+        return TIP
+    rated_sizes = [group for group in groups if group[3]]
+    if not rated_sizes:
+        return "None of the methods that rated best is installed here."
+    if len(groups) == 1:
+        methods, count = groups[0][2], groups[0][3]
+        one = len(methods) == 1
+        return (
+            f"Of the methods that rated best, only {_listed(methods)} {'is' if one else 'are'} installed here. Automatic makes "
+            f"{_repairs(count)} with {'it' if one else 'them'}, and Local one more where the surroundings are plain. Keep the "
+            "best one."
+        )
+    clauses = [
+        f"{_repairs(count) if not index else NUMBERS.get(count, str(count))}, with {_listed(methods)}, for a selection "
+        f"covering {_span(low, high)}{'' if index else ' of the picture'}"
+        for index, (low, high, methods, count) in enumerate(rated_sizes)
+    ]
+    joined = " and ".join(clauses) if len(clauses) < 3 else "; ".join(clauses[:-1]) + "; and " + clauses[-1]
+    text = f"Automatic makes {joined}. Local makes one more where the surroundings are plain. Keep the best one."
+    missing = " or ".join(_span(low, high) for low, high, _methods, count in groups if not count)
+    if missing:
+        text += (
+            f" For a selection covering {missing}, none of the methods that rated best is installed here, so Automatic uses "
+            f"{older or 'the method the colours and edges around it suggest'}."
+        )
+    return text
+
+
+def size_notice(share: float, available) -> str:
+    """What the artist is told after Automatic planned for a selection covering ``share`` on an engine where a selection
+    of another size gets more repairs (the advice names both, but the panel knows only the selection's bounds), or ""."""
+    methods, count = made(share, available)
+    if not methods or count >= max(group[3] for group in by_size(available)):
+        return ""
+    return (
+        f"This selection covers {percent(share)} of the picture, and for one that size only {_listed(methods)} of the "
+        f"methods that rated best {'is' if len(methods) == 1 else 'are'} installed here."
+    )
+
+
+def _repairs(count: int) -> str:
+    return f"{NUMBERS.get(count, str(count))} repair{'' if count == 1 else 's'}"
+
+
+def _listed(methods) -> str:
+    names = [short_label(method) for method in methods]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _span(low: float, high: float | None) -> str:
+    """The sizes of selection from ``low`` to below ``high`` (None: no end), as the advice words them."""
+    if high is None:
+        return f"{percent(low)} or more" if low > 0 else "any size"
+    return f"under {percent(high)}" if low <= 0 else f"{percent(low)} to {percent(high)}"
