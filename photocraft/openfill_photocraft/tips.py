@@ -20,6 +20,7 @@ from openfill.remote_models import (
     H3_IMAGE_ID,
     LAMA_ID,
     MOSS_ANYPAINT_ID,
+    MOSS_IMAGE_ID,
     QWEN21_FULL_ID,
     QWEN21_LIGHTNING_ID,
     ROREM_ID,
@@ -27,6 +28,7 @@ from openfill.remote_models import (
     TURBO_ID,
 )
 
+from . import generate as gen
 from .edit_plan import AUTO_EDIT
 from .removal_advice import AUTO, SCENE_PLACEHOLDER, TEXTURE_REMOVAL
 from .removal_plan import AUTO_REMOVAL
@@ -162,6 +164,13 @@ MODELS = {
         "blends the repaint into its surroundings; needs 16 GB.",
         "does not follow edit instructions; no reference images.",
     ) + "\n" + _ANYPAINT_REMOVE,
+    MOSS_IMAGE_ID: _tip(
+        "MOSS-Image: makes a picture from a description alone, run on its own (without the AnyPaint adapter). "
+        "Offered in Generate only.",
+        "a model for whole pictures from text; about 1 megapixel.",
+        "25 steps with guidance, so slower than the few-step models (FLUX 3 Klein 16 steps, MiniMax H3 6); "
+        "cannot edit or remove.",
+    ),
 }
 
 # Models known only by how they are run (downloaded catalog models, discovered SDXL checkpoints).
@@ -203,9 +212,46 @@ TEMPLATES = {
 }
 
 
-def model_tip(model_id: str, rows: Any = ()) -> str:
+# Generate: what a server's model does from a description alone. Its Edit and Remove advice does not apply there.
+_WHOLE = "Describe the whole picture."
+GENERATE = {
+    FLUX3_KLEIN_ID: f"FLUX 3 Klein: draws the picture in 16 steps, at 1 to 4 megapixels. {_WHOLE}",
+    QWEN21_LIGHTNING_ID: f"Qwen Image 2.1 Lightning: draws the picture in 4 steps, at 1 to about 1.8 megapixels. {_WHOLE}",
+    QWEN21_FULL_ID: f"Qwen Image 2.1: draws the picture in 25 steps, at 1 to about 1.8 megapixels. {_WHOLE}",
+    H3_IMAGE_ID: "MiniMax H3 Image: draws the picture in 6 steps, always at about 4 megapixels, whatever the "
+                 f"layer's size. {_WHOLE}",
+    DEV_ID: f"FIBO 2.0 Dev: draws the picture in 30 steps with guidance, at about 1 megapixel. {_WHOLE}",
+    TURBO_ID: f"FIBO 2.0 Edit Turbo: draws the picture in 4 steps, at about 1 megapixel. {_WHOLE}",
+    MOSS_IMAGE_ID: MODELS[MOSS_IMAGE_ID],
+}
+GENERATE[DEV_HERETIC_ID] = GENERATE[DEV_ID].replace("FIBO 2.0 Dev:", "FIBO 2.0 Dev with the Heretic encoder:")
+GENERATE[TURBO_HERETIC_ID] = GENERATE[TURBO_ID].replace("Turbo:", "Turbo with the Heretic encoder:")
+GENERATE_TEMPLATES = {
+    "sdxl_edit": f"An SDXL checkpoint: draws the picture in 25 steps, at about 1 megapixel. {_WHOLE}",
+}
+GENERATE_ANY = f"Makes a picture from the description alone. {_WHOLE}"
+
+
+def generate_tip(model_id: str, rows: Any = ()) -> str:
+    """The tip for a model in Generate's menu."""
+    if model_id in GENERATE:
+        return GENERATE[model_id]
+    row = next((r for r in rows if r.get("id") == model_id), None)
+    return GENERATE_TEMPLATES.get((row or {}).get("template") or "", GENERATE_ANY)
+
+
+def generate_tips(rows: Any) -> dict[str, str]:
+    """The tips the browser view shows in Generate's menu: one for each model that can start from text."""
+    return {row["id"]: generate_tip(row["id"], rows) for row in rows
+            if gen.CAPABILITY in (row.get("capabilities") or ())}
+
+
+def model_tip(model_id: str, rows: Any = (), mode: str = "") -> str:
     """The tip for a model or removal method; ``rows`` (the panel's model rows) names the template
-    of a model that is only known by how it runs."""
+    of a model that is only known by how it runs. In Generate (``mode``) a model's tip is about
+    drawing from a description, not about editing."""
+    if mode == gen.KIND:
+        return generate_tip(model_id, rows)
     if model_id == "default":
         row = next((r for r in rows if r.get("id") in ("lama-big", "mat-places512") and r.get("installed")), None)
         base = MODELS[row["id"]] if row else _LAMA
@@ -262,8 +308,11 @@ CONTROLS = {
     "setup.download": "Download ComfyUI into the folder shown and set it up. You can keep using PhotoCraft meanwhile.",
     "setup.folder": "Point OpenFill at a ComfyUI you already have: the folder with main.py.",
     "setup.help": "Open the install guide in your browser.",
-    "setup.models": "Open Manage Models to download a model.",
+    "setup.models": "Open Manage Models to download a model, or to see the ones an existing server has.",
     # modes
+    "mode.generate": "Generate: make a new picture from a description alone, with a model on the engine. It becomes "
+                     "a new layer, or a new image when none is open, and takes nothing from the document. With a "
+                     "selection, the picture is made inside the selection.",
     "mode.select": "Select: pick an object by clicking it, dragging a box around it or describing it. The result is "
                    "a PhotoCraft selection for Edit or Remove.",
     "mode.fill": "Edit: change the selection (or the whole image with Select All) from a prompt.",
@@ -297,11 +346,15 @@ CONTROLS = {
     # edit
     "prompt": "What to make. Enter runs it, Shift+Enter adds a line, Up and Down recall earlier prompts.",
     "variations": "How many results to make. Each is a layer; you pick one afterwards. More take longer.",
+    "variations.generate": "How many pictures to make. They all go in as layers with the first one showing; "
+                           "show another in PhotoCraft's Layers panel. More take longer.",
     "model": "The model that runs this tool. The choice is remembered.",
     "references": "Extra images the prompt can refer to. Qwen and FIBO edit models use them.",
     "go.fill": "Run the edit on the selection.",
     "go.expand": "Add the new canvas and paint it.",
     "go.txt2img": "Create the picture.",
+    "go.generate": "Make the picture. With an image open it becomes a new layer: the whole canvas, or only the "
+                   "selection when there is one. With no image open it becomes a new image.",
     "cancel": "Stop the run. The image stays unchanged.",
     "neg": "Avoid: things that should not appear, such as 'text, people'.",
     "strength": "Change amount: 1.00 replaces the selection, lower values keep more of what is there.",
@@ -403,4 +456,5 @@ CONTROLS = {
 def page(rows: Any = ()) -> dict[str, Any]:
     """Everything the browser view shows as tooltips."""
     return {"controls": CONTROLS, "models": model_tips(rows), "manage": MANAGE,
-            "auto": scene_tip(AUTO), "manual": scene_tip(SCENE_PLACEHOLDER)}
+            "auto": scene_tip(AUTO), "manual": scene_tip(SCENE_PLACEHOLDER),
+            "generateNone": [gen.NO_MODELS_TITLE, gen.NO_MODELS]}

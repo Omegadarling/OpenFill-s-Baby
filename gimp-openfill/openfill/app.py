@@ -28,6 +28,7 @@ from .backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
+    MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
     SETTINGS_MENU,
     Backend,
@@ -93,6 +94,9 @@ NO_SELECTION_MESSAGE = (
     "Free Select tool), then run Generative Fill again. To regenerate the whole image, use "
     "Select > All."
 )
+
+
+GENERATE_SIZE = (1024, 1024)  # Generate's picture when no image is open and no size was given
 
 
 def _layer_name(kind: str, prompt: str) -> str:
@@ -439,6 +443,10 @@ class App:
         elif model.effective_template == MOSS_ANYPAINT_TEMPLATE:
             # The adapter's published recipe with the Base 8-step DMD2 distillation.
             steps, cfg, sampler, scheduler, denoise = workflow.MOSS_ANYPAINT_STEPS, 1.0, "euler", "simple", 1.0
+        elif model.effective_template == MOSS_IMAGE_TEMPLATE:
+            # MOSS-Image's own text-to-image recipe.
+            steps, cfg, sampler = workflow.MOSS_IMAGE_STEPS, workflow.MOSS_IMAGE_CFG, workflow.MOSS_IMAGE_SAMPLER
+            scheduler, denoise = "simple", 1.0
         elif model.arch == "fibo2":
             turbo = "turbo" in model.unet.lower()
             cfg, sampler, scheduler, steps = (1.0 if turbo else 5.0), "euler", "simple", (4 if turbo else 30)
@@ -1654,30 +1662,62 @@ class App:
         model_choice: str,
         target: str,
     ) -> None:
-        if image is not None and target == "layer":
+        """A picture from the prompt alone. ``target`` says where it goes: "image" is a new image;
+        "layer" a layer of ``width`` x ``height`` (over the selection's box when no size is given);
+        "generate" is Generate's rule: a new layer that takes nothing from the document, the whole
+        canvas or, with a selection, inside it and masked by it (a new image when none is open)."""
+        generate = target == "generate"
+        on_layer = image is not None and target in ("layer", "generate")
+        if on_layer:
             self._check_image(image)
+        if self.settings.remote_fibo and model_choice in (None, "", "active"):
+            # A server's active model is its Edit model, which may only repaint.
+            model_choice = self.text_to_image_model_id()
         entry, model = self.resolve_model(model_choice)
         if entry is not None and "txt2img" not in entry.capabilities:
             raise ModelMissing(
-                f"'{model_display_name(entry.name)}' does not support Text to Image; pick an SD 1.5 or SDXL model"
+                f"'{model_display_name(entry.name)}' cannot make a picture from a prompt alone. Pick another model."
+                if self.settings.remote_fibo
+                else f"'{model_display_name(entry.name)}' does not support Text to Image; pick an SD 1.5 or SDXL model"
             )
-        profile = self.profile_for(model)
         origin = Rect(0, 0, 0, 0)
-        if image is not None and target == "layer":
+        masked = False
+        if on_layer:
             selection = self.io.selection_rect(image)
-            if selection is not None and (width <= 0 or height <= 0):
+            if generate:
+                origin = selection or self.io.image_rect(image)
+                width, height = origin.width, origin.height
+                masked = selection is not None
+            elif selection is not None and (width <= 0 or height <= 0):
                 origin = selection
                 width, height = selection.width, selection.height
         if width <= 0 or height <= 0:
-            width, height = self.settings.txt2img_width, self.settings.txt2img_height
-        ws = geometry.working_size(width, height, profile)
+            width, height = (
+                GENERATE_SIZE if generate else (self.settings.txt2img_width, self.settings.txt2img_height)
+            )
+        if masked:
+            # The selection as it is now becomes the layer's mask, whatever is selected by the time the picture
+            # is ready. Only the selection is read: the picture in the document is no part of this job.
+            capture = getattr(self.io, "capture_selection", None)
+            if capture is None:
+                self.io.export_selection_mask(image, origin)
+            elif capture(image) is False:
+                masked = False  # deselected in the moment between: the layer fills the box it was measured for
+        size = workflow.txt2img_size(model, width, height)
+        if size is None:
+            ws = geometry.working_size(width, height, self.profile_for(model))
+            size = ws.width, ws.height
         request = Txt2ImgRequest(
-            ws.width, ws.height, prompt, negative, model, self.sampling(model, variations, seed, 1.0)
+            size[0], size[1], prompt, negative, model, self.sampling(model, variations, seed, 1.0)
         )
-        self.log.info("txt2img: %dx%d model=%s target=%s", ws.width, ws.height, model.checkpoint, target)
+        title = "Generate" if generate else "Text to Image"
+        self.log.info(
+            "txt2img: %dx%d for %dx%d model=%s target=%s", size[0], size[1], width, height,
+            model.checkpoint or model.unet, target,
+        )
         runner = self.runner_cls(
             self,
-            "Text to Image",
+            title,
             model_display_name(entry.name) if entry else model.checkpoint,
             interactive=self.interactive,
         )
@@ -1688,9 +1728,11 @@ class App:
                 )
             )
             self.server.touch()
-            name = _layer_name("Text to Image", prompt)
-            if image is None or target == "image":
-                self.io.new_image_from_pngs(result.images, name, self.paths.temp)
+            name = _layer_name(title, prompt)
+            if not on_layer:
+                # Generate's new image is the size that was picked, whatever size the model draws at.
+                sized = {"size": (width, height)} if generate else {}
+                self.io.new_image_from_pngs(result.images, name, self.paths.temp, **sized)
             else:
                 # generated at the model's working size; the layer gets the requested size
                 self.io.insert_results(
@@ -1700,7 +1742,7 @@ class App:
                     name,
                     0.0,
                     self.paths.temp,
-                    use_selection_mask=False,
+                    use_selection_mask=masked,
                     scale_to_origin=True,
                 )
         except BaseException as err:
@@ -1708,6 +1750,17 @@ class App:
             raise
         runner.done("Done")
         self.log.info("txt2img: done, seed=%s", result.seed)
+
+    def text_to_image_model_id(self) -> str:
+        """The model a text-to-image job runs with when none was picked: the first shown one that can."""
+        ids = [e.id for e in self.installed_models("txt2img") if e.id not in self.settings.hidden_models]
+        if not ids:
+            # A server that did not answer lists no models at all: say that, as resolve_model does.
+            unreachable = getattr(getattr(self, "remote_models", None), "error", "")
+            raise ModelMissing(
+                unreachable or f"No model on {self.source_label()} makes a picture from a prompt alone."
+            )
+        return ids[0]
 
     def _check_image(self, image) -> None:
         if self.io.is_indexed(image):

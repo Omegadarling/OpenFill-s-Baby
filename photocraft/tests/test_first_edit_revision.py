@@ -33,6 +33,7 @@ from openfill.remote_models import (  # noqa: E402
 SIZE = (240, 200)
 EDIT = {"prompt": "Make the sofa mustard yellow.", "model": "active", "variations": 2, "seed": 7}
 AUTOMATIC = dict(EDIT, model=AUTO_EDIT, variations=1)   # three edits: Qwen, then FIBO in both its modes
+GENERATE = {"prompt": "A red kite", "model": "flux3", "width": 1024, "height": 1024, "variations": 1, "seed": -1}
 REMOVAL = {"remove": True, "removal": ROREM_ID, "cast": False, "variations": 1, "seed": 7}
 # removal_table.SIZES as 0.27.0 shipped it, so the cascade tested here holds when new ratings rewrite the table.
 TABLE = (
@@ -244,6 +245,7 @@ class FakeApp:
         self.roomy = []   # whether each generation saw a selection Automatic Edit had given room
         self.images = []   # the documents the jobs staged their results on
         self.generations = 0
+        self.pictures = []  # (image, target) each text-to-image call was given
         self._active_backend = None
 
     def installed_models(self, mode):
@@ -275,9 +277,10 @@ class FakeApp:
         return self.staged(image, variations, "Object Removal" if remove else "Generative Fill")
 
     def text_to_image(self, image, prompt, negative, width, height, variations, seed, model, target):
+        self.pictures.append((image, target))
         self.artist()
-        if image is not None and target == "layer":
-            self.staged(image, variations, "Text to Image")
+        if image is not None and target in ("layer", "generate"):
+            self.staged(image, variations, "Generate" if target == "generate" else "Text to Image")
 
     def generative_expand(self, image, prompt, negative, left, top, right, bottom, variations, seed, model):
         self.artist()
@@ -433,6 +436,49 @@ class ChangedDuringTheEditTests(unittest.TestCase):
         svc._job("expand", {"prompt": "", "model": "active", "left": 40, "variations": 1, "seed": 7})
         self.assertEqual(svc.state.state, "done", svc.state.message)
         self.assertEqual(svc.bridge.documents[0].history, [*base, "OpenFill"])   # its two steps made one
+
+
+class GenerateTests(unittest.TestCase):
+    """Generate makes a new layer in the open image, checked against the document like an Edit, or a new image."""
+
+    def test_an_open_image_gets_one_new_layer_in_one_step(self):
+        svc = service()
+        base = list(svc.bridge.documents[0].history)
+        svc._job("generate", GENERATE)
+        self.assertEqual(svc.state.state, "done", svc.state.message)
+        doc = svc.bridge.documents[0]
+        self.assertEqual(len(doc.layers), 2)
+        self.assertEqual(doc.history, [*base, "Generate"])
+        self.assertEqual(svc.app.pictures[0][1], "generate")
+        self.assertEqual(svc.layers, [])  # no picker: the layer simply goes in
+
+    def test_a_change_while_it_generates_stops_it_and_adds_nothing(self):
+        for change in ("move_layer", "draw_selection", "undo_and_paint_again"):
+            with self.subTest(change=change):
+                bridge = FakeBridge()
+                svc = service(lambda change=change, bridge=bridge: getattr(bridge, change)(), bridge)
+                svc._job("generate", GENERATE)
+                self.assertEqual(svc.state.state, "error")
+                self.assertIn(DOCUMENT_CHANGED, svc.state.message)
+                self.assertEqual(len(bridge.documents[0].layers), 1)
+                self.assertTrue(all(image.pending == [] for image in svc.app.images))
+
+    def test_with_no_image_open_it_makes_a_new_one(self):
+        svc = service()
+        svc.bridge.documents, svc.bridge.active = [], None
+        svc.bridge.active_image = lambda: None
+        svc._job("generate", GENERATE)
+        self.assertEqual(svc.state.state, "done", svc.state.message)
+        self.assertEqual(svc.app.pictures, [(None, "generate")])
+
+    def test_choices_left_from_an_edit_must_be_kept_or_discarded_first(self):
+        svc = service()
+        svc._job("fill", EDIT)
+        layers = list(svc.layers)
+        svc._job("generate", GENERATE)
+        self.assertEqual(svc.state.state, "error")
+        self.assertIn("Keep or discard the current choices", svc.state.message)
+        self.assertEqual(svc.layers, layers)
 
 
 class ChoicesAfterAFirstEditTests(unittest.TestCase):

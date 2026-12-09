@@ -33,6 +33,7 @@ class SelectionTests(unittest.TestCase):
             )
             bridge.client.call.side_effect = lambda method, **_: {"session": {"active": 0}, "document": doc}
             bridge._read.return_value = Image.new("RGBA", (40, 30), "white")
+            bridge._layer_rows.return_value = [{"id": 1, "name": "Background"}]  # one layer: saved directly
             selection = Selection(bridge)
             initial = selection.capture(key_for(0, doc))
             selection.matte_key, selection.matte = key_for(0, doc), Image.new("L", (40, 30), 255)

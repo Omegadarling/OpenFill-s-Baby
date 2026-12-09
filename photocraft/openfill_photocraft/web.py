@@ -25,12 +25,17 @@ from openfill.backend import describe_error
 from openfill.config import normalize_panel_layout, validate_fibo_settings
 from openfill.supervisor import read_json, write_json
 
-from . import __version__, tips
+from . import __version__, generate, tips
 from .references import MAX_UPLOAD
 from .selection import saved_grow_pixels
 from .service import Service
 
 STATIC = Path(__file__).with_name("static")
+
+
+def _generate_default(rows) -> str:
+    """The model Generate offers first among these rows (the page remembers the artist's own pick)."""
+    return generate.default_model(model_id for model_id, _name in generate.models(rows))
 
 # Settings the page may change (the rest stay in config.json).
 EDITABLE = {
@@ -150,6 +155,7 @@ class Api:
 
         app = self.service.app_for(mode) if hasattr(self.service, "routes") else self.service.app
         source_id = app.settings.fibo_source if app.settings.remote_fibo else ""
+        none = generate.no_models(bool(app.settings.remote_fibo))  # Generate's setup card, for this kind of engine
         if mode == "select":
             return {"rows": [], "removalScenes": [], "source": source_id, "hardware": "WeVisOne-VL"}
         try:
@@ -160,6 +166,8 @@ class Api:
                 "removalScenes": removal_scenes([], app.settings.remote_fibo),
                 "error": describe_error(err),
                 "source": source_id,
+                "generateDefault": "",
+                "generateNone": none,
             }
         available = [
             r["id"]
@@ -197,6 +205,8 @@ class Api:
                 "pending": pending,
                 "source": source_id,
                 "hardware": f"{app.source_label()} · ComfyUI",
+                "generateDefault": _generate_default(rows),
+                "generateNone": none,
             }
         hw = None
         try:
@@ -208,7 +218,8 @@ class Api:
                 cat.add_amd_notes(rows, app.catalog)  # what may not work on an AMD card
         except Exception:  # noqa: BLE001
             hw = None
-        return {"rows": rows, "removalScenes": scenes, "current": current, "pending": pending, "hardware": hw}
+        return {"rows": rows, "removalScenes": scenes, "current": current, "pending": pending, "hardware": hw,
+                "generateDefault": _generate_default(rows), "generateNone": none}
 
     def thumbnail(self, index: int) -> bytes:
         """A small JPEG of variation ``index`` of the last job (for the page's picker)."""
@@ -271,7 +282,7 @@ class Api:
             ):
                 raise ValueError("Expected a list of available removal model IDs.")
             return svc.removal_advice(available)
-        if path in ("/api/select", "/api/fill", "/api/expand", "/api/txt2img"):
+        if path in ("/api/select", "/api/fill", "/api/expand", "/api/txt2img", "/api/generate"):
             svc.start(path.rsplit("/", 1)[1], body)
             return {"started": True}
         if path == "/api/show":
@@ -437,7 +448,8 @@ def make_handler(api: Api) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/models":
                     modes = parse_qs(urlparse(self.path).query).get("mode")
                     data = api.models(modes[0]) if modes else api.models()
-                    self._json(200, data | {"tips": tips.model_tips(data.get("rows") or [])})
+                    rows = data.get("rows") or []
+                    self._json(200, data | {"tips": tips.model_tips(rows), "generateTips": tips.generate_tips(rows)})
                 elif path == "/api/tips":
                     self._json(200, tips.page())
                 elif path == "/api/sources":

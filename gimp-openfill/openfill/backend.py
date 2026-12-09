@@ -25,6 +25,8 @@ H3_IMAGE_EDIT_TEMPLATE = "h3_image_edit"
 # MOSS-Image Base with the AnyPaint arbitrary-mask adapter. Its only reference is
 # the masked canvas itself, so it accepts no attachments.
 MOSS_ANYPAINT_TEMPLATE = "moss_anypaint"
+# MOSS-Image on its own (no AnyPaint adapter): a picture from a prompt alone, nothing to edit.
+MOSS_IMAGE_TEMPLATE = "moss_image_txt2img"
 # FLUX 3 Image Klein (ComfyUI packaging): one picture, the selection greyed in the reference, selection edits only.
 FLUX3_KLEIN_EDIT_TEMPLATE = "flux3_klein_edit"
 EDIT_REFERENCE_OPTIONS = {

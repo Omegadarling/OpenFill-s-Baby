@@ -150,7 +150,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       <button type="button" class="grip" draggable="true" aria-label="Reorder Tools" title="Drag to reorder, or use the Up and Down arrows">⠿</button>
     </div>
     <div id="body-edit" class="section-body stack">
-    <div class="seg" id="modes" role="group" aria-label="Mode"><button data-mode="select" data-tip="mode.select">Select</button><button data-mode="fill" class="on" data-tip="mode.fill">Edit</button><button data-mode="remove" data-tip="mode.remove">Remove</button></div>
+    <div class="seg" id="modes" role="group" aria-label="Mode"><button data-mode="generate" data-tip="mode.generate">Generate</button><button data-mode="select" data-tip="mode.select">Select</button><button data-mode="fill" class="on" data-tip="mode.fill">Edit</button><button data-mode="remove" data-tip="mode.remove">Remove</button></div>
     <div class="seg s12" id="edit-tools" role="group" aria-label="Edit tool" hidden><button data-tool="fill" data-tip="tool.fill">Fill</button><button data-tool="expand" data-tip="tool.expand">Expand</button><button data-tool="txt2img" data-tip="tool.txt2img">Create</button></div>
     <div class="context" id="context" data-tip="context"><span id="ctx-icon"></span><span id="ctx-text">Connecting to PhotoCraft...</span></div>
     <div id="select-box" class="stack" hidden>
@@ -188,7 +188,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     <div class="stack" id="create-box" hidden>
       <div class="row" data-tip="size"><label>Size</label><div class="seg s12" id="sizes"><button data-w="1024" data-h="1024" class="on">Square</button><button data-w="1216" data-h="832">Landscape</button><button data-w="832" data-h="1216">Portrait</button></div></div>
       <div class="small under" id="size-px">1024 x 1024 px</div>
-      <div class="row"><label>Result as</label><div class="seg s12" id="targets"><button data-target="image" class="on" data-tip="target.image">New image</button><button data-target="layer" data-tip="target.layer">Layer in this image</button></div></div>
+      <div class="row" id="target-row"><label>Result as</label><div class="seg s12" id="targets"><button data-target="image" class="on" data-tip="target.image">New image</button><button data-target="layer" data-tip="target.layer">Layer in this image</button></div></div>
     </div>
     <div class="stack" id="model-options">
       <div class="row" data-tip="variations"><label>Variations</label><div class="seg s12" id="vars"><button class="on">1</button><button>2</button><button>3</button><button>4</button><button>5</button></div></div>
@@ -345,17 +345,19 @@ function svg(name,color,size){size=size||16;return `<svg aria-hidden="true" widt
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const short=n=>(n||"").split(" (")[0].trim()||n;
 const C={ok:"#3fb950",warn:"#e8a33d",bad:"#e5534b",dim:"#9a9ba2",accent:"#4a8ef0"};
-const GO={select:"Select by description",fill:"Generate",remove:"Remove",expand:"Expand",txt2img:"Create"};
-const PH={fill:"Describe what to add, or leave it empty to fill from the surroundings.",expand:"Optional: describe what the new area shows.",txt2img:"Describe the image you want."};
+const GO={generate:"Generate",select:"Select by description",fill:"Generate",remove:"Remove",expand:"Expand",txt2img:"Create"};
+const PH={generate:"Describe the picture you want.",fill:"Describe what to add, or leave it empty to fill from the surroundings.",expand:"Optional: describe what the new area shows.",txt2img:"Describe the image you want."};
 const NO_SEL="Select an area first: Marquee, Lasso or Object Selection.";
 const REMOVE_SELECTION="Select the object and its shadow, leaving some background outside the selection.";
 // Tooltips: controls carry data-tip keys; models and methods are keyed by id (openfill_photocraft/tips.py).
-let TIPS={controls:{}}, modelTips={};
+let TIPS={controls:{}}, modelTips={}, generateTips={};  // generateTips: what a model does from a description alone
 function applyTips(root){(root||document).querySelectorAll("[data-tip]").forEach(el=>{const t=TIPS.controls[el.dataset.tip];if(t)el.title=t})}
 function tipSelects(){const c=TIPS.controls,s=$("model");
-  const head=c[mode==="remove"?"method":"model"]||"",current=s.value==="__manage"?"":modelTips[s.value]||"";
+  const tipsNow=mode==="generate"?generateTips:modelTips;  // in Generate a model's edit and removal advice does not apply
+  const head=c[mode==="remove"?"method":"model"]||"",current=s.value==="__manage"?"":tipsNow[s.value]||"";
   s.title=[head,current].filter(Boolean).join("\n\n");
-  for(const o of s.options)o.title=o.value==="__manage"?(TIPS.manage||""):modelTips[o.value]||"";
+  for(const o of s.options)o.title=o.value==="__manage"?(TIPS.manage||""):tipsNow[o.value]||"";
+  const vars=document.querySelector('[data-tip="variations"]');if(vars)vars.title=c[mode==="generate"?"variations.generate":"variations"]||"";
   const box=$("remove-scene");
   for(const o of box.options)o.title=o.value==="auto"?(TIPS.auto||""):o.value===""?(TIPS.manual||""):(removalScenes.find(x=>x.scene===o.value)||{}).tip||"";
   box.title=[c["remove.kind"]||"",(box.selectedOptions[0]||{}).title||""].filter(Boolean).join("\n\n");
@@ -364,6 +366,8 @@ function tipSelects(){const c=TIPS.controls,s=$("model");
 get("/api/tips").then(t=>{TIPS=t;applyTips();tipSelects()}).catch(()=>{});
 document.addEventListener("change",e=>{if(e.target.tagName==="SELECT")tipSelects()});
 let mode="fill", doc=null, sel=null, models=[], activeId="", lastSeq=-1, busy=false, lastPick=-1, note=null, pc={}, comfy=true, variations=1, target="image", size=[1024,1024], removal="", variationSet=null, remoteFibo=false, backendSource="";
+// Generate keeps its own model: the artist's pick this session, else the engine's default (never the Edit model).
+let generateId="", generateDefault="", generateNone=null;  // generateNone: the setup card's [title, text] for this engine
 
 function segPick(box,btn){box.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b===btn))}
 $("modes").onclick=e=>{const b=e.target.closest("button");if(b)setMode(b.dataset.mode)};
@@ -474,6 +478,18 @@ async function submitSelection(action,target){
 }
 let selectDocument="", maskShown=false;
 $("select-overlay").onclick=()=>selectPreview(true);
+// Reading the canvas saves the document in PhotoCraft, so an out-of-date picture is only read again
+// while the artist is at this page: deleting or moving layers in PhotoCraft then makes no requests.
+const STALE="The document or selection changed. Use the updated preview and try again.";
+let pointerInside=false;
+const AWAY="Move the pointer here to show the canvas.";  // as select_view.AWAY
+document.documentElement.addEventListener("mousemove",()=>{pointerInside=true});  // the pointer was already here when the page loaded
+document.documentElement.addEventListener("mouseenter",()=>{pointerInside=true;if(mode==="select")selectPreview()});  // back at the page: read now, not at the next tick
+document.documentElement.addEventListener("mouseleave",()=>{pointerInside=false});
+// A window brought over the page with the keyboard sends no mouseleave: the artist who leaves the page for PhotoCraft
+// is away until the pointer moves here again.
+window.addEventListener("blur",()=>{pointerInside=false});
+const atPage=()=>pointerInside||document.hasFocus();
 async function selectPreview(showMask=false){
   if(document.hidden||layout.collapsed.includes("edit"))return;
   const key=pc.documentKey||"", img=$("select-image"), hint=$("select-placeholder");
@@ -482,13 +498,17 @@ async function selectPreview(showMask=false){
     endSelectionDrag();
     if(!key||pendingVariations||selectDocument!==identity)img.hidden=true;
     selectKey="";maskShown=false;hint.hidden=!img.hidden;
-    hint.textContent=pendingVariations?"Keep or discard the current choices first.":key?"Reading the canvas…":"Open an image in PhotoCraft.";
   }
   selectDocument=identity;
+  // Reading the canvas briefly puts a copy of a layered document in front in PhotoCraft, where a key press or a click
+  // would go to the copy. So it is read only while the artist is at this page, or asked for the overlay: never while
+  // they work in PhotoCraft. A picture already shown stays meanwhile, old, so clicks on it are refused.
+  const away=!showMask&&!atPage();
+  hint.textContent=pendingVariations?"Keep or discard the current choices first.":!key?"Open an image in PhotoCraft.":away&&!fetchingKey?AWAY:"Reading the canvas…";
   overlay.hidden=!key||!sel||pendingVariations||maskShown;
   overlay.disabled=busy||!!fetchingKey||selectKey!==key;
   selectButtons();
-  if(!key||(selectKey===key&&!showMask)||fetchingKey||busy||pendingVariations||Date.now()<retryPreview)return;
+  if(!key||(selectKey===key&&!showMask)||fetchingKey||busy||pendingVariations||Date.now()<retryPreview||away)return;
   fetchingKey=key;
   overlay.disabled=true;
   try{
@@ -498,7 +518,10 @@ async function selectPreview(showMask=false){
     if(mode!=="select"||key!==pc.documentKey||result.key!==key||pendingVariations)return;
     img.src=url;img.hidden=false;hint.hidden=true;selectKey=key;
     maskShown=result.maskShown;overlay.hidden=!sel||maskShown;
-  }catch(e){retryPreview=Date.now()+2000;if(mode==="select"&&key===pc.documentKey)say(e.message,"bad")}
+  }catch(e){
+    // The document moved on while it was read: the next tick reads it again, so there is nothing to say.
+    if(!showMask&&e.message===STALE){retryPreview=Date.now()+700;return}
+    retryPreview=Date.now()+2000;if(mode==="select"&&key===pc.documentKey)say(e.message,"bad")}
   finally{fetchingKey="";overlay.disabled=busy||selectKey!==pc.documentKey;selectButtons()}
 }
 // The two options both panels share (web.py PANEL_OPTIONS): a box shows what is saved, and a change is saved at once.
@@ -593,11 +616,14 @@ function setMode(m){if(remoteFibo&&["expand","txt2img"].includes(m))m="fill";con
   segPick($("modes"),$("modes").querySelector(`[data-mode="${edit?"fill":m}"]`));
   segPick($("edit-tools"),$("edit-tools").querySelector(`[data-tool="${m}"]`));
   $("edit-tools").hidden=remoteFibo||!edit;$("select-box").hidden=!selecting;$("model-options").hidden=selecting;
-  for(const id of ["references","generation"])document.querySelector(`[data-panel="${id}"]`).hidden=selecting;
+  // Generate takes nothing from the document: no reference images and no edit settings, as in the native panel.
+  for(const id of ["references","generation"])document.querySelector(`[data-panel="${id}"]`).hidden=selecting||m==="generate";
   if(m!=="remove")quickRemove="";
   const label=m==="remove"?"Method":"Model";$("model").closest(".row").querySelector("label").textContent=label;$("model").setAttribute("aria-label",label);
-  $("remove-scene-row").hidden=m!=="remove";$("remove-text").hidden=m!=="remove";$("remove-cast-row").hidden=m!=="remove";$("expand-box").hidden=m!=="expand";$("create-box").hidden=m!=="txt2img";$("prompt").hidden=m==="remove"||selecting;
-  tipSelects();$("advanced").hidden=remoteFibo||m!=="fill";$("prompt").placeholder=remoteFibo?"Qwen and FIBO: describe the change. SDXL and MOSS AnyPaint: describe what should appear in the selection. Select All to edit the whole image.":PH[m]||"";$("go").textContent=GO[m];fillSelect();context();if(m==="expand")presets();if(selecting)selectPreview()}
+  $("remove-scene-row").hidden=m!=="remove";$("remove-text").hidden=m!=="remove";$("remove-cast-row").hidden=m!=="remove";$("expand-box").hidden=m!=="expand";sizeRow();$("prompt").hidden=m==="remove"||selecting;
+  tipSelects();$("advanced").hidden=remoteFibo||m!=="fill";$("prompt").placeholder=remoteFibo&&m!=="generate"?"Qwen and FIBO: describe the change. SDXL and MOSS AnyPaint: describe what should appear in the selection. Select All to edit the whole image.":PH[m]||"";$("go").textContent=GO[m];fillSelect();context();if(m==="expand")presets();if(selecting)selectPreview()}
+// Create's size row; Generate shows it (without "Result as") only while no image is open, when a new image is made.
+function sizeRow(){$("create-box").hidden=!(mode==="txt2img"||(mode==="generate"&&!doc));$("target-row").hidden=mode!=="txt2img"}
 const sections = new Map([...document.querySelectorAll("[data-panel]")].map(el => [el.dataset.panel, el]));
 let layout = {order: [...sections.keys()], collapsed: ["models", "engine", "generation"]};
 let layoutRevision = 0, layoutQueue = Promise.resolve(), dragged = null;
@@ -828,6 +854,7 @@ $("model").onchange=async()=>{const v=$("model").value;
   if(v==="__manage"){delete $("model").dataset.key;fillSelect();openSection("models");return}
   drawReferences();
   if(mode==="remove"){quickRemove="";removal=v;selectedScene="";fillSelect();return}
+  if(mode==="generate"){generateId=v;fillSelect();return}  // not the Edit model, so nothing is activated
   if(mode==="fill")editAuto=v===AUTO_EDIT;  // a picked model ends Automatic
   if(v&&v!==activeId&&usable().some(r=>r.id===v&&(r.capabilities||[]).includes(mode))){try{await post("/api/models/activate",{id:v,mode,source:backendSource});activeId=v}catch(e){say(e.message,"bad")}}};
 function seedOf(){const v=$("seed").value.trim();return v===""?-1:parseInt(v)}
@@ -853,7 +880,8 @@ function generationValues() {
 }
 async function start(kind,body){
   try {
-    const independentRemoval = body.remove && (remoteFibo || body.removal === TEXTURE_REMOVAL);
+    // Jobs the edit settings do not apply to: a removal that runs by itself, and Generate.
+    const independentRemoval = kind === "generate" || (body.remove && (remoteFibo || body.removal === TEXTURE_REMOVAL));
     const submitted = independentRemoval ? [] : [...generationDirty].map(id => [id, $(id).value, $(id).checked]);
     if (!independentRemoval) body.generation_settings = generationValues();
     await post("/api/"+kind, body);
@@ -876,6 +904,8 @@ $("go").onclick=()=>{if(mode==="select"){submitSelection("describe");return}if(b
     start("fill",b)}
   else if(mode==="expand"){const m=["left","top","right","bottom"].map(k=>+$("e-"+k).value);if(!m.some(Boolean)){say("Enter the pixels to add on each side, or pick a ratio.","bad");return}
     start("expand",{prompt,negative:"",left:m[0],top:m[1],right:m[2],bottom:m[3],variations,seed:-1,model})}
+  else if(mode==="generate"){if(!prompt){say("Describe the picture first.","bad");return}
+    start("generate",{prompt,negative:"",width:size[0],height:size[1],variations,seed:-1,model,engineSource:backendSource})}
   else{if(!prompt){say("Describe the image first.","bad");return}const onSel=target==="layer"&&sel;start("txt2img",{prompt,negative:"",width:onSel?0:size[0],height:onSel?0:size[1],variations,seed:-1,model,target})}};
 $("cancel").onclick=()=>post("/api/cancel");
 document.querySelectorAll("[data-keep]").forEach(button=>button.onclick=async()=>{
@@ -894,16 +924,21 @@ function expSize(){if(!doc){$("exp-size").textContent="";return}const m=["left",
 
 function baseContext(){if(!pc.connected)return["Waiting for PhotoCraft...","dim","info"];if(pc.waiting)return["PhotoCraft is not answering. If its window is minimized or covered, bring it into view.","warn","warn"];
   if(mode==="txt2img"&&doc&&sel&&target==="layer")return[`A layer in ${doc.name}, on the selection (${sel[2]} x ${sel[3]} px)`,"dim","selection"];
-  if(mode==="txt2img")return["Makes a new image"+(doc?`, or a layer in ${doc.name}`:""),"dim","image"];if(!doc)return["Open an image in PhotoCraft.","dim","image"];
+  if(mode==="txt2img")return["Makes a new image"+(doc?`, or a layer in ${doc.name}`:""),"dim","image"];
+  if(mode==="generate")return !doc?["Makes a new image","dim","image"]:sel?[`${doc.name} · new layer in the selection (${sel[2]} × ${sel[3]} px)`,"dim","selection"]:[`${doc.name} · new layer, ${doc.width} × ${doc.height} px`,"dim","image"];
+  if(!doc)return["Open an image in PhotoCraft.","dim","image"];
   if(mode==="select")return [doc.name+" · "+(sel?"selection "+sel[2]+" × "+sel[3]+" px":"no selection"),"dim","selection"];
   if(mode==="fill"||mode==="remove")return sel?[`${doc.name} · ${doc.width} x ${doc.height} · selection ${sel[2]} x ${sel[3]} px`,"dim","selection"]:[mode==="remove"?REMOVE_SELECTION:NO_SEL,"dim","selection"];
   return[`${doc.name} · ${doc.width} x ${doc.height} · pixels to add on each side`,"dim","image"]}
 function context(){let[t,k,i]=baseContext();if(note){if(note.base!==t)note=null;else{t=note.text;k=note.kind;i={bad:"error",ok:"check",warn:"warn"}[k]||"info"}}
-  $("ctx-icon").innerHTML=svg(i,C[k],14);$("ctx-text").textContent=t;$("context").style.color=C[k]}
+  // The neutral icons looked like a checkbox beside the name: only status icons are drawn, and without one the text starts at the edge.
+  const plain=i==="selection"||i==="image";$("ctx-icon").innerHTML=plain?"":svg(i,C[k],14);$("ctx-icon").hidden=plain;$("ctx-text").textContent=t;$("context").style.color=C[k]}
 
 // LaMa and MAT give the same result for the same input; the first one installed is Remove's default (full resolution).
 const PROMPT_FREE=["lama-big","mat-places512"];
 function usable(){return models.filter(r=>r.visible!==false&&r.installed&&r.runnable&&!(r.missing_models||[]).length&&!(r.missing_nodes||[]).length)}
+// A model Generate can run, shown or not: the rows the native panel counts (text to image, nothing missing).
+function canGenerate(r){return (r.capabilities||[]).includes("txt2img")&&!(r.missing_models||[]).length&&!(r.missing_nodes||[]).length}
 function removalChoices(){const inst=usable(),rem=inst.filter(r=>(r.capabilities||[]).includes("remove")),ids=new Set(rem.map(r=>r.id));
   const texture=["Local background repair",TEXTURE_REMOVAL];
   if(remoteFibo){
@@ -918,14 +953,18 @@ function removalChoices(){const inst=usable(),rem=inst.filter(r=>(r.capabilities
 function fillSelect(){const s=$("model");let opts;
   if(mode==="select"){selectButtons();return}
   if(mode==="remove"){opts=removalChoices();showRemovalGuide(opts)}
-  else{const inst=usable();opts=inst.filter(r=>(r.capabilities||[]).includes(mode)).map(r=>[r.name,r.id]);
+  else{const inst=usable(),cap=mode==="generate"?"txt2img":mode;opts=inst.filter(r=>(r.capabilities||[]).includes(cap)).map(r=>[r.name,r.id]);
     // Fill also offers the removal models: with an empty prompt they remove (LaMa and MAT ignore a prompt, erasers use their own)
     if(mode==="fill"&&!remoteFibo)inst.filter(r=>(r.capabilities||[]).includes("remove")&&!(r.capabilities||[]).includes("fill")).forEach(r=>opts.push([r.name,r.id]));
     if(mode==="fill"&&autoEdit)opts.unshift(["Automatic",AUTO_EDIT])}
   const auto=mode==="fill"&&autoEdit&&editAuto;
-  const want=mode==="remove"?(opts.some(o=>o[1]===removal)?removal:(opts[0]||[])[1]):auto?AUTO_EDIT:(opts.some(o=>o[1]===activeId)?activeId:(opts[0]||[])[1]);
-  const waiting=autoWaiting(), key=JSON.stringify([opts,want,waiting]);$("go").disabled=busy||!opts.length||waiting;if(s.dataset.key===key)return;s.dataset.key=key;
-  s.innerHTML="";if(!opts.length){const o=document.createElement("option");o.value="";o.textContent=models.some(r=>r.installed&&r.runnable)?"No visible models":models.length||!comfy?"No models installed":"Checking...";s.appendChild(o)}
+  const offered=id=>id&&opts.some(o=>o[1]===id);
+  const want=mode==="remove"?(offered(removal)?removal:(opts[0]||[])[1]):mode==="generate"?[generateId,generateDefault].find(offered)||(opts[0]||[])[1]:auto?AUTO_EDIT:(offered(activeId)?activeId:(opts[0]||[])[1]);
+  // What an empty menu says. Generate counts only models that can start from a description: Edit's models do not make it "visible".
+  const canRun=r=>r.installed&&r.runnable&&(mode!=="generate"||canGenerate(r));
+  const none=opts.length?"":models.some(canRun)?"No visible models":models.length||!comfy?"No models installed":"Checking...";
+  const waiting=autoWaiting(), key=JSON.stringify([opts,want,waiting,none]);$("go").disabled=busy||!opts.length||waiting;if(s.dataset.key===key)return;s.dataset.key=key;
+  s.innerHTML="";if(!opts.length){const o=document.createElement("option");o.value="";o.textContent=none;s.appendChild(o)}
   for(const[label,value]of opts){const o=document.createElement("option");o.value=value;o.textContent=label;s.appendChild(o)}
   s.appendChild(document.createElement("hr"));const m=document.createElement("option");m.value="__manage";m.textContent="Manage models...";s.appendChild(m);
   const h3Default=waiting&&opts.some(o=>o[1]===H3_IMAGE_ID);
@@ -937,7 +976,11 @@ function setupCard(s){const c=$("setup");let html="";const dl=models.find(r=>(r.
   else if(!s.comfyReady&&s.remoteFibo)html=`<div class="head">${svg("warn",C.warn)}<span class="t">${esc(s.backendName)} is unavailable</span></div><div class="small">${esc(s.comfyProblem||"Start ComfyUI on the selected computer, then press Check.")}</div>`;
   else if(!s.comfyReady)html=`<div class="head">${svg("warn",C.warn)}<span class="t">AI engine not found</span></div><div class="small">OpenFill runs on ComfyUI. Choose its folder (the one with main.py), or install it.</div><div style="display:flex;gap:8px"><button class="btn accent flex" id="setup-folder" data-tip="setup.folder">Choose folder</button><button class="btn flex" id="setup-help" data-tip="setup.help">How to install</button></div>`;
   else if(dl){const pct=dl.statusText.startsWith("Downloading")?parseInt(dl.statusText.split(" ").pop()):0;html=`<div class="head">${svg("download",C.accent)}<span class="t">Downloading ${esc(short(dl.name))}</span><span class="r">${pct}%</span></div><div class="bar"><i style="width:${pct}%"></i></div><div class="small">You can keep working.</div>`}
-  else if(models.length&&!models.some(r=>r.installed&&r.runnable&&(r.capabilities||[]).includes("fill")))html=`<div class="head">${svg("warn",C.warn)}<span class="t">No models installed</span></div><div class="small">Install at least one model to start. LaMa and DreamShaper 8 (2.2 GB) cover every tool.</div><div style="display:flex"><button class="btn accent flex" id="setup-models" data-tip="setup.models">Open model manager</button></div>`;
+  else if(models.length&&!models.some(r=>r.installed&&r.runnable&&(mode==="generate"?canGenerate(r):(r.capabilities||[]).includes("fill")))){
+    // In Generate the card is about models that can start from a description. Its words come from generate.py,
+    // with the model list, so the card never waits for the tips.
+    const [title,text]=mode==="generate"?(generateNone||TIPS.generateNone||["No model for Generate",""]):["No models installed","Install at least one model to start. LaMa and DreamShaper 8 (2.2 GB) cover every tool."];
+    html=`<div class="head">${svg("warn",C.warn)}<span class="t">${esc(title)}</span></div><div class="small">${esc(text)}</div><div style="display:flex"><button class="btn accent flex" id="setup-models" data-tip="setup.models">Open model manager</button></div>`}
   if(c.dataset.html!==html){c.dataset.html=html;c.innerHTML=html;c.hidden=!html;applyTips(c);
     if($("setup-folder"))$("setup-folder").onclick=()=>{openSection("engine");$("s-comfy_dir").focus()};if($("setup-help"))$("setup-help").onclick=()=>window.open("https://github.com/beckettharriman/openfill/blob/main/docs/install.md#openfill-for-photocraft");if($("setup-models"))$("setup-models").onclick=()=>openSection("models")}}
 
@@ -1099,7 +1142,7 @@ async function tick(){
   if(s.pick){if(lastPick<0)lastPick=s.pick.seq;else if(s.pick.seq!==lastPick){lastPick=s.pick.seq;
     location.hash="#"+(s.pick.action==="panel"?"fill":s.pick.action);window.focus();if(s.pick.action!=="remove")$("prompt").focus();if(s.pick.action==="remove"&&!s.busy){setMode("remove");if(selectedScene==="auto")quickRemove=s.photocraft?.selectionKey||"";else $("go").click()}}}
   if(backendSource!==s.backendSource){backendSource=s.backendSource;inventoryReady=false;models=[];advice=null;fillSelect();void loadModels()}
-  pc=s.photocraft||{};doc=pc.document||null;sel=pc.selection||null;comfy=s.comfyReady;
+  pc=s.photocraft||{};doc=pc.document||null;sel=pc.selection||null;comfy=s.comfyReady;sizeRow();
   if(s.activeModel!==activeId){activeId=s.activeModel||"";fillSelect()}
   const ready=comfy||(mode==="remove"&&$("model").value===TEXTURE_REMOVAL);
   const st=mode==="select"?["Select","dim"]:ready?["Ready","ok"]:["Not set up","warn"];$("status").textContent=st[0];$("dot").style.background=C[st[1]];
@@ -1135,7 +1178,7 @@ function detail(r){if(r.template==="h3_image_edit")return "Six steps · instruct
   if(!caps.length||r.runnable===false)what=r.neededBy||"Needed by other models";return[what,r.size].filter(Boolean).join(" · ")}
 function mnote(t,kind){const n=$("mnote");n.hidden=!t;n.textContent=t||"";n.className="note "+(kind||"bad")}
 async function act(fn){try{await fn();mnote("")}catch(e){mnote(e.message,"bad")}loadModels()}
-async function loadModels(){const requested=mode;let m;try{m=await get("/api/models?mode="+requested)}catch(e){return}if(mode!==requested||(m.source||"")!==backendSource)return;inventoryReady=true;models=m.rows||[];removalScenes=m.removalScenes||[];autoEdit=!!m.autoEdit;modelTips=m.tips||{};$("hw").textContent=m.hardware||m.error||"";
+async function loadModels(){const requested=mode;let m;try{m=await get("/api/models?mode="+requested)}catch(e){return}if(mode!==requested||(m.source||"")!==backendSource)return;inventoryReady=true;models=m.rows||[];removalScenes=m.removalScenes||[];autoEdit=!!m.autoEdit;generateDefault=m.generateDefault||"";generateNone=m.generateNone||null;modelTips=m.tips||{};generateTips=m.generateTips||{};$("hw").textContent=m.hardware||m.error||"";
   fillSelect();tipSelects();if(layout.collapsed.includes("models"))return;
   const inst=models.filter(r=>r.installed).sort((a,b)=>(!a.runnable)-(!b.runnable)||(!a.active)-(!b.active)||a.name.localeCompare(b.name));
   const avail=models.filter(r=>!r.installed&&r.runnable).sort((a,b)=>a.name.localeCompare(b.name));

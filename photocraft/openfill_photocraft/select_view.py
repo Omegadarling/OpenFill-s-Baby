@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import io
+import os
+import sys
 import threading
 import time
 import tkinter as tk
@@ -13,10 +15,23 @@ from tkinter import ttk
 from PIL import Image
 
 from . import ui
-from .selection import MAX_GROW_PIXELS, saved_grow_pixels, valid_grow_pixels
+from .selection import MAX_GROW_PIXELS, STALE, saved_grow_pixels, valid_grow_pixels
 from .whole import OPTION as WHOLE_OPTION
 
 QUICK_GROW_PIXELS = 64
+# Shown in place of the preview while nothing is read because the artist is working in PhotoCraft (the page says the same).
+AWAY = "Move the pointer here to show the canvas."
+# The same where the pointer cannot be followed (see pointer_is_followed): a click gives the panel the keyboard.
+AWAY_CLICK = "Click here to show the canvas."
+
+
+def pointer_is_followed() -> bool:
+    """False in a Wayland session. Tk is an X11 program there (XWayland) and learns where the pointer is only
+    while it is over an X11 window: once it is over PhotoCraft's own window, the last position, just inside the
+    panel, keeps being reported. The panel then goes by the keyboard alone."""
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland")
 
 
 def grow_slider(parent, variable, maximum):
@@ -237,12 +252,19 @@ class SelectView(tk.Frame):
             self.canvas.delete("all")
             self.photo = None
         self.document = document
+        here = show_mask or self._artist_here()
         if self.photo is None:
             self.canvas.delete("hint")
             msg = (
                 "Keep or discard the current choices first."
                 if blocked
-                else ("Reading the canvas…" if key else "Open an image in PhotoCraft.")
+                else "Open an image in PhotoCraft."
+                if not key
+                else "Reading the canvas…"
+                if here or self.loading
+                else AWAY
+                if pointer_is_followed()
+                else AWAY_CLICK
             )
             self.canvas.create_text(ui.CW / 2, 92, text=msg, fill=ui.DIM, tags="hint")
         self.buttons()
@@ -261,6 +283,12 @@ class SelectView(tk.Frame):
             or time.monotonic() < self.retry_at
         ):
             return
+        # Reading the canvas briefly puts a copy of a layered document in front in PhotoCraft, where a key press
+        # or a click would go to the copy. So it is read only while the artist is at the panel, or asked for the
+        # overlay: never while they work in PhotoCraft (deleting or moving layers, or just after choosing another
+        # document). A picture already shown stays meanwhile, out of date and not clickable (self.key is empty).
+        if not here:
+            return
         self.loading = key
 
         def read():
@@ -269,19 +297,33 @@ class SelectView(tk.Frame):
                 with Image.open(io.BytesIO(base64.b64decode(result["image"]))) as im:
                     im.thumbnail((ui.CW, 184), Image.Resampling.LANCZOS)
                     picture = im.copy()
-                self.bar.calls.put((self._ready, (key, picture, "", result["maskShown"])))
+                self.bar.calls.put((self._ready, (key, picture, "", result["maskShown"], show_mask)))
             except Exception as exc:
-                self.bar.calls.put((self._ready, (key, None, str(exc))))
+                self.bar.calls.put((self._ready, (key, None, str(exc), False, show_mask)))
 
         threading.Thread(target=read, name="openfill-selection-preview", daemon=True).start()
 
-    def _ready(self, key, picture, error, mask_shown=False):
+    def _artist_here(self):
+        """True while the artist is at the panel: the pointer is over one of its windows or it has the keyboard.
+        Where the pointer cannot be followed, only the keyboard counts (a click in the panel gives it)."""
+        root = self.bar.root
+        try:
+            over = pointer_is_followed() and root.winfo_containing(*root.winfo_pointerxy()) is not None
+            return over or root.focus_displayof() is not None
+        except (tk.TclError, KeyError):  # a window Tk itself made (a menu) or one that just closed
+            return False
+
+    def _ready(self, key, picture, error, mask_shown=False, asked=False):
+        """A read finished. ``asked`` is True when the artist asked for it (Show selection overlay)."""
         self.loading = ""
         if self.bar.tab.get() != "select" or self.bar.watcher.snapshot().get("documentKey") != key:
             return
         if error:
             self.retry_at = time.monotonic() + 2
-            self.bar._say(error, ui.BAD)
+            # An automatic read speaks only on the panel's own line, never in a dialog over PhotoCraft.
+            # A document that moved on during the read is not an error: the next tick reads again.
+            if asked or (error != STALE and "edit" not in self.bar.sections.collapsed):
+                self.bar._say(error, ui.BAD)
             return
         self.canvas.delete("all")
         self.photo = ui.photo(picture)
@@ -308,6 +350,9 @@ class SelectView(tk.Frame):
 
     def _press(self, event):
         self._cancel_drag()
+        if not pointer_is_followed():
+            # The hint asks for a click here: it gives the panel the keyboard, however its window is made.
+            self.canvas.focus_force()
         if self.key and not self.bar.service.busy() and self._point(event) is not None:
             self.canvas.focus_set()
             self.drag_start = (event.x, event.y)

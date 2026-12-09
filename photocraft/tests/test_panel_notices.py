@@ -114,7 +114,7 @@ class NativeNoticeTests(unittest.TestCase):
 
     def test_every_kind_of_job_shows_its_notices_whatever_its_state(self):
         for kind, title in (("select", "Select"), ("fill", "Generative Fill"), ("fill", "Object Removal"),
-                            ("expand", "Generative Expand"), ("txt2img", "Create")):
+                            ("expand", "Generative Expand"), ("txt2img", "Create"), ("generate", "Generate")):
             for state in ("running", "done", "error", "cancelled"):
                 with self.subTest(kind=kind, title=title, state=state):
                     note = f"A note about {title}, {state}."  # a new text each time, so each case draws it afresh

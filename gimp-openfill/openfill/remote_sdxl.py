@@ -109,7 +109,9 @@ def discover_sdxl(client: ComfyClient, source_label: str) -> list[ModelEntry]:
                 id=item.model_id,
                 name=f"{item.name} · {source.label}",
                 tier="edit",
-                capabilities=("fill", "edit"),
+                # An ordinary (four-channel) checkpoint also makes a picture from a prompt alone; an inpainting one
+                # only repaints.
+                capabilities=("fill", "edit", "txt2img") if item.input_channels == 4 else ("fill", "edit"),
                 arch="sdxl",
                 template=template,
                 page="",

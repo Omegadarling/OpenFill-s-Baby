@@ -277,7 +277,7 @@ class ComfyBackend(Backend):
                     preview=preview,
                     cancel=cancel,
                     activity_extension=0.0 if self.request_timeout else ACTIVITY_EXTENSION,
-                    wait_for_queue=bool(model and model.effective_template in workflow.SELECTION_EDIT_TEMPLATES),
+                    wait_for_queue=bool(model and model.effective_template in workflow.SERVER_TEMPLATES),
                     shared_queue=self.shared_queue,
                 )
                 break

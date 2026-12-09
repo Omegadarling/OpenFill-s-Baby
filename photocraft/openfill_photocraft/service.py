@@ -26,7 +26,7 @@ from openfill.progress import parse_preview_frame
 from openfill.remote_models import H3_IMAGE_ID
 from openfill.supervisor import process_name
 
-from . import cast, edit_plan, removal_plan, selection_advice
+from . import cast, edit_plan, generate, removal_plan, selection_advice
 from .bridge import PCImage, PCLayer, PhotoCraftBridge
 from .control import ControlClient, ControlError
 from .edit_plan import AUTO_EDIT
@@ -462,9 +462,11 @@ class Service:
         expected = params.pop("engineSource", None)
         if expected is not None and expected != (app.settings.fibo_source if app.settings.remote_fibo else ""):
             raise ValueError("The engine changed. Review the current mode and try again.")
-        if app.settings.remote_fibo and kind != "select":
+        if kind == generate.KIND and not str(params.get("prompt", "")).strip():
+            raise RuntimeError(generate.PROMPT_NEEDED)
+        if app.settings.remote_fibo and kind not in ("select", generate.KIND):
             if kind != "fill":
-                raise RuntimeError("Choose Select, Edit, or Remove for this ComfyUI source.")
+                raise RuntimeError("Choose Generate, Select, Edit, or Remove for this ComfyUI source.")
             if removing and params.get("removal", "default") in ("", "default", None):
                 shown = {entry.id for entry in app.installed_models("remove")} - set(app.settings.hidden_models)
                 params["removal"] = TEXTURE_REMOVAL
@@ -529,6 +531,7 @@ class Service:
                 "fill": "Object Removal" if params.get("remove") else "Generative Fill",
                 "expand": "Generative Expand",
                 "txt2img": "Text to Image",
+                generate.KIND: generate.TITLE,
             }.get(kind, kind)
             self.state.model = "WeVisOne-VL" if kind == "select" and params.get("action") != "grow" else ""
             self.state.removal_summary = ""
@@ -601,8 +604,9 @@ class Service:
                 return
             if p.get("adviceKey") and live_selection_key(self.client) != p["adviceKey"]:
                 raise RuntimeError("The selection changed before removal started. Review the updated suggestion.")
+            # Generate goes into the open image when there is one and makes a new image otherwise.
             image = self.bridge.active_image() if kind != "txt2img" or p.get("target") == "layer" else None
-            if kind != "txt2img" and image is None:
+            if kind not in ("txt2img", generate.KIND) and image is None:
                 raise RuntimeError("Open an image in PhotoCraft first.")
             previous = getattr(self, "layers", [])
             if previous and not self.bridge.has_image(self.image):
@@ -697,6 +701,24 @@ class Service:
                     seed,
                     model,
                     str(p.get("target", "image")),
+                )
+                layers = []
+            elif kind == generate.KIND:
+                if model == "active":
+                    # No model was picked: the one the panels' menu starts on, not the engine's first.
+                    shown = [e.id for e in app.installed_models(generate.CAPABILITY)
+                             if e.id not in app.settings.hidden_models]
+                    model = generate.default_model(shown) or model
+                app.text_to_image(
+                    image,
+                    str(p.get("prompt", "")),
+                    str(p.get("negative", "")),
+                    int(p.get("width", 0)),
+                    int(p.get("height", 0)),
+                    variations,
+                    seed,
+                    model,
+                    generate.KIND,
                 )
                 layers = []
             else:

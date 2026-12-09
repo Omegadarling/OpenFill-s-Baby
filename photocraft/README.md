@@ -1,10 +1,10 @@
 # OpenFill's Baby for PhotoCraft
 
-Select, edit, and remove objects in [PhotoCraft](https://github.com/storytold/photocraft), using [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
+Generate pictures, and select, edit, and remove objects in [PhotoCraft](https://github.com/storytold/photocraft), using [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
 
 **[Download the latest PhotoCraft installer](https://github.com/Omegadarling/OpenFill-s-Baby/releases/latest).** Choose the `openfill-photocraft-*.zip` asset and follow the instructions below for your platform.
 
-The standard tools share the engine from [upstream OpenFill](https://github.com/beckettharriman/openfill). This fork adds WeVisOne-VL object selection, reference-guided editing with MiniMax H3 Image, Qwen Image 2.1 and FIBO 2.0, prompt-free removal with automatic method choice, saved ComfyUI servers, and a rearrangeable panel with variation review.
+The standard tools share the engine from [upstream OpenFill](https://github.com/beckettharriman/openfill). This fork adds a Generate mode that makes a picture from a description, WeVisOne-VL object selection, reference-guided editing with MiniMax H3 Image, Qwen Image 2.1 and FIBO 2.0, prompt-free removal with automatic method choice, saved ComfyUI servers, and a rearrangeable panel with variation review.
 
 ## Current interface (0.20.3)
 
@@ -18,6 +18,20 @@ The standard tools share the engine from [upstream OpenFill](https://github.com/
 
 Captured from the 0.20.3 browser UI on November 15, 2026 with saved example data. The native panel offers the same tools. [Edit and engine screenshots](../README.md#edit-with-references-and-choose-where-it-runs) · [Capture details and credits](../docs/screenshots/README.md#photocraft-0203)
 
+## Generate a picture
+
+Choose **Generate**, the first mode in the row, describe the picture and click **Generate**. It takes nothing from the document:
+
+- With an image open, the picture becomes a new layer the size of the canvas. It goes in as one step, so one Undo takes it back.
+- With a selection, the picture is made for the selection, and the selection becomes the layer's mask, soft edges included.
+- With no image open, it becomes a new image of the size you pick (Square, Landscape or Portrait).
+
+Several variations all go in as layers with the first one showing; show another in PhotoCraft's Layers panel. There is no picker as in Edit. A layer moved, a selection drawn or another change to the document while the picture is being made stops the result.
+
+Generate lists the models that can start from a description. On an existing ComfyUI server these are FLUX 3 Image Klein, Qwen Image 2.1 (full and Lightning), MiniMax H3 Image, FIBO 2.0 and [MOSS Image](#moss-image), as far as the server has them, and any 4-channel [SDXL](#sdxl) checkpoint a custom build has registered (the public registry starts empty). On the managed engine they are the installed SD 1.5 and SDXL models that Create uses. Generate runs on the server chosen for Edit and starts on FLUX 3 Image Klein where the server has it. The panel remembers the model you pick, apart from Edit's; the browser view keeps it until the page is reloaded.
+
+A server's model draws at the size it was made for, in the layer's proportions: about 1 megapixel for FIBO, MOSS Image and a registered SDXL checkpoint, 1 to 1.8 for Qwen, 1 to 4 for FLUX 3, and always about 4 for H3. A layer of such a size is drawn as it is; any other is fitted to the layer afterwards, so a very large canvas gets a softer picture.
+
 ## Select an object
 
 Open **Filter → Plug-ins → OpenFill**, then choose **Select**. Click inside an object in the panel preview, or drag a tight box around a small or overlapping object. Release to select its outline. Escape cancels the drag. After refining the outline in PhotoCraft, choose **Show selection overlay** to see the current mask in blue on the thumbnail. You can also enter **the teaspoon beside the cup** and press **Select by description**. A description can narrow a click or a box to the part you want.
@@ -25,6 +39,8 @@ Open **Filter → Plug-ins → OpenFill**, then choose **Select**. Click inside 
 Use **Add** to include another object or **Subtract** to take one out. To expand the selection, move the **Grow selection** slider or type **1–500** in the pixel field beside **Grow**. Click **Grow** or press **Enter** in the field. Each press expands the outline by that many document pixels and gives you one Undo step. Both panels remember the last amount you applied, starting at 4 px. Grow also works with a PhotoCraft lasso or marquee, even without ComfyUI. Switch straight to **Edit** or **Remove** to use the selection.
 
 With **With its attached parts** ticked (it is by default), a selection also takes what is attached to the object or held by it: a bin's wheel, a skier's skis, an umbrella in a hand, a kite's string, a dog's leash. Untick it to pick one part on its own. Very fine lines the model cannot follow, such as the painted rigging of a small sailboat, can still be left out; add those by hand. A click that finds no object looks closer around the click and then asks the model what is there before it gives up, and a click a pixel off a thin object (a string, a pen, a cable) still picks it.
+
+The preview is read from PhotoCraft while you are at the OpenFill panel (the pointer over it, or typing in it) and after a click on **Show selection overlay**. While you work in PhotoCraft the last preview stays, and for a document not shown yet a line asks you to move the pointer to the panel. A layered document is read through a merged copy, which is in front in PhotoCraft for a moment and then closed; this is why deleting or moving layers with Select open no longer brings up PhotoCraft's "Saved ... with 1 warning" notices. On Linux in a Wayland session the pointer cannot be followed once it leaves the panel, so there the preview is read while the panel has the keyboard, and the line asks for a click in the panel instead.
 
 **AI setup:** use a ComfyUI build with the built-in [WeVisOne-VL Detect node](https://github.com/Comfy-Org/ComfyUI/pull/17632). Put one of the [Comfy-Org WeVisOne-VL encoders](https://huggingface.co/Comfy-Org/WeVisOne-VL/tree/135355350443103e34089dd39264fe0651691929/text_encoders) in that server's `models/text_encoders` folder. Use the ComfyUI conversion, which includes the mask decoder. The 4B BF16 file is 9.7 GB; 2B and INT8 files are also supported. OpenFill discovers the file by its loader name. These weights are optional and are not part of the OpenFill download.
 
@@ -36,7 +52,7 @@ Open **Engine → Find servers** to check this computer and the nearby IPv4 LAN 
 
 ## Use a different engine for each mode
 
-By default **Select**, **Edit** and **Remove** share the configured engine. Open **Engine**, check **Multi-engine**, and choose a ComfyUI server for each mode. Choose **Other ComfyUI URL…** to enter another server address or a local forwarded port. Two modes can share a server. Assignments save immediately and are remembered when you turn Multi-engine back on. **Check** tests the engine for the current mode.
+By default every mode shares the configured engine. Open **Engine**, check **Multi-engine**, and choose a ComfyUI server for each of **Select**, **Edit** and **Remove**; **Generate** uses Edit's server. Choose **Other ComfyUI URL…** to enter another server address or a local forwarded port. Two modes can share a server. Assignments save immediately and are remembered when you turn Multi-engine back on. **Check** tests the engine for the current mode.
 
 Start the selected ComfyUI servers and install each model on the server assigned to its mode. After the first use, switching tabs leaves the servers running so ComfyUI can reuse loaded models as its GPU memory permits. Separate GPUs give each mode its own memory. Grow and Local removal run inside PhotoCraft.
 
@@ -95,7 +111,7 @@ If you already maintain an SSH tunnel yourself, save its local HTTP address in *
 
 ## Existing-server models
 
-Edit discovers the supported MiniMax H3 Image, MOSS AnyPaint, FLUX 3 Image Klein, Qwen and FIBO checkpoints when their companion weights and nodes are available. Use the [managed model catalog](#managed-engine-models) for the original Fill, Remove, Expand, and Create tools.
+Edit discovers the supported MiniMax H3 Image, MOSS AnyPaint, FLUX 3 Image Klein, Qwen and FIBO checkpoints when their companion weights and nodes are available. [Generate](#generate-a-picture) offers those of them that can start from a description (all but MOSS AnyPaint and SDXL inpainting checkpoints), and [MOSS Image](#moss-image). Use the [managed model catalog](#managed-engine-models) for the original Fill, Remove, Expand, and Create tools.
 
 ### MiniMax H3 Image
 
@@ -116,6 +132,10 @@ Install the [moss-anypaint](https://github.com/alexw5702-afk/moss-anypaint) node
 | `models/loras` | `lora_dmd2.safetensors` | [lodestones/MOSS-Image-Base-8-steps-dmd](https://huggingface.co/lodestones/MOSS-Image-Base-8-steps-dmd) (Apache-2.0) |
 
 INT8 files are preferred when both precisions are visible. Use the Base model, not SFT, and the DMD2 adapter, not the older `lora.safetensors` in the same repository. KroMOSS installs that already have `kromoss_8-step_dmd2.safetensors` can use it: it is the same file as `lora_dmd2.safetensors`.
+
+### MOSS Image
+
+MOSS Image makes a picture from a description in [Generate](#generate-a-picture). It does not edit or remove. It runs on its own, without the AnyPaint adapter: 25 steps at CFG 2.5 with the `er_sde` sampler and skip-layer guidance, at about one megapixel. It needs a ComfyUI build with native MOSS-Image support and the `SkipLayerGuidanceDiTSimple` node, and three of the files above: a text encoder, `flux2-vae_small.safetensors` and a diffusion model. `moss_image_sft_int8_convrot.safetensors` or `moss_image_sft_bf16.safetensors` is used when the server has it, otherwise the Base file. It needs neither the moss-anypaint node pack nor the two adapters. [Model files](https://huggingface.co/Comfy-Org/MOSS-Image)
 
 ### FLUX 3 Image Klein
 
@@ -258,6 +278,7 @@ Make a selection in OpenFill's Select mode or in PhotoCraft. In Edit, type the c
 
 | Mode | What it does |
 |---|---|
+| Generate | Makes a picture from your description alone, as a new layer in the open image (the whole canvas, or the selection with the selection as its mask) or as a new image when none is open. |
 | Select | Click or describe an object, add or subtract matches, or grow the current selection. |
 | Edit | Edits the selected region on an existing ComfyUI. Attach references with Qwen 2.1 or FIBO 2.0, or use a verified SDXL checkpoint for a prompt-based selection edit. |
 | Edit → Fill | Fills the selection from your prompt, or from the surroundings with no prompt. Up to 5 variations. |
@@ -308,6 +329,8 @@ Local texture synthesis and managed native LaMa work at the crop's own resolutio
 - **Fill** with SD 1.5 or SDXL works at no less than 60 % (SD 1.5) or 75 % (SDXL) of full resolution, in overlapping windows when the selection is large. With **FLUX** or Qwen there are no windows yet: a large selection is drawn at about 1024 px on its long side and scaled up, so a 2000 px selection comes back at about half resolution.
 - **Expand** draws the new area in one pass at about 1024 px with every model and scales it up: on a 3000 px canvas the new edges are drawn at about a third of full resolution and look soft. Expand in rounds on big images.
 - **Create** makes images of up to 1024 px on the long side with SDXL (768 px with SD 1.5), in the shape you pick. As a layer in a larger selection it is scaled up to fit.
+- **Generate** draws at the model's own size and fits the picture to the layer, so a layer much larger than the model's size looks soft; on the managed engine it draws at Create's sizes. With a server's model, a canvas or selection narrower than 1:4 or wider than 4:1 is drawn at 4:1 and stretched. Variations have no picker: they all go in as layers. The job stops if the document changes while it runs.
+- **Select's preview** is not read while you work in PhotoCraft, so it can be out of date until the pointer is back over the panel. With two open documents of the same size that also look the same at every checked point (two nearly empty canvases, two versions of one picture), the preview cannot tell which one PhotoCraft copied.
 - **Variations** of a Remove with LaMa or MAT are all the same, so Remove makes one.
 - **Shadows and reflections** are found by the selection model and can be wrong: a metal rail under a glass table can be taken as an object's reflection, and a shadow that does not touch the object, or a reflection in a mirror beside it, is not found. FLUX 3 and RORem can paint a removed object's outline back on a plain backdrop; Local's repair, shown third there, usually does not.
 - **Attached parts** can include a small patch of the object's own shadow, and very fine lines (painted rigging, power lines) are often left out.

@@ -145,7 +145,7 @@ class FluxKleinDiscoveryTests(unittest.TestCase):
         self.assertEqual([e.id for e in entries], [remote_models.FLUX3_KLEIN_ID])
         entry = entries[0]
         self.assertEqual(entry.template, FLUX3_KLEIN_EDIT_TEMPLATE)
-        self.assertEqual(entry.capabilities, ("fill", "edit", "remove"))
+        self.assertEqual(entry.capabilities, ("fill", "edit", "remove", "txt2img"))
         self.assertFalse(entry.gated)
         self.assertEqual(
             {f.role: f.dest for f in entry.files},

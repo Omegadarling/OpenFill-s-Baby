@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -24,6 +25,7 @@ from .backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
+    MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
     InpaintRequest,
     ModelSpec,
@@ -1178,6 +1180,8 @@ SELECTION_EDIT_TEMPLATES = (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     *SDXL_EDIT_TEMPLATES,
 )
+# Every template that runs on a server other work may share: its jobs wait their turn in the queue.
+SERVER_TEMPLATES = (*SELECTION_EDIT_TEMPLATES, MOSS_IMAGE_TEMPLATE)
 
 
 def build_sdxl_edit(
@@ -1938,12 +1942,321 @@ def build_fill(
     return builder(req, image_ref, mask_ref, seed, caps, filename_prefix)
 
 
-def build_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+# Text to image on a server's own models -------------------------------------------------
+#
+# Each graph is the model's published text-to-image workflow (ComfyUI's templates
+# image_flux3_klein_distilled_t2i, image_qwen_image_2_1_t2i, image_minimax_h3_image_t2i and
+# image_moss_image_t2i; FIBO 2.0 as its node documents it, with no picture attached). None loads
+# a picture: the document is not part of the request.
+
+TXT2IMG_MAX_RATIO = 4.0  # a thinner box is generated at 4:1 and stretched to fit
+TXT2IMG_AREA_SLACK = 0.1  # a box within a tenth of a model's area is generated as it is
+QWEN21_TXT2IMG_MAX_AREA = 1328 * 1328  # Qwen Image's native square; its template's default is 1024 x 1024
+FLUX3_KLEIN_TXT2IMG_MAX_AREA = 2048 * 2048  # the 4 MP the model is run at for edits
+MOSS_IMAGE_AREA = 1024 * 1024
+MOSS_IMAGE_STEPS, MOSS_IMAGE_CFG, MOSS_IMAGE_SAMPLER = 25, 2.5, "er_sde"
+MOSS_IMAGE_NEGATIVE = "nsfw, worst quality, bad anatomy, watermark, jpeg artifact"
+# Skip-layer guidance on single block 22 for the first half of sampling, as the template sets it.
+MOSS_IMAGE_SKIP_LAYER, MOSS_IMAGE_SKIP_END = "22", 0.5
+SDXL_TXT2IMG_AREA = 1024 * 1024
+
+
+def _area_size(wide: float, high: float, area: float, multiple: int) -> tuple[int, int]:
+    """``area`` pixels in the proportions of ``wide`` x ``high``, both sides multiples of ``multiple``."""
+    ratio = wide / high
+    return (
+        max(multiple, round(math.sqrt(area * ratio) / multiple) * multiple),
+        max(multiple, round(math.sqrt(area / ratio) / multiple) * multiple),
+    )
+
+
+def _between(value: float, low: float, high: float) -> float:
+    return min(high, max(low, value))
+
+
+@dataclass(frozen=True)
+class Txt2ImgSize:
+    """The sizes a server's model is run at from text: an area between ``low`` and ``high`` pixels with both
+    sides multiples of ``multiple``. ``fit`` is the family's own rule for a box that is not such a size."""
+
+    low: int
+    high: int
+    multiple: int
+    fit: Callable[[float, float], tuple[int, int]] | None = None
+
+
+TXT2IMG_SIZES = {
+    "fibo2_edit": Txt2ImgSize(
+        1024 * 1024, 1024 * 1024, 16, lambda wide, high: fibo_trained_size(max(1, round(wide)), max(1, round(high)))
+    ),
+    QWEN21_EDIT_TEMPLATE: Txt2ImgSize(QWEN21_RESOLUTION**2, QWEN21_TXT2IMG_MAX_AREA, 32),
+    H3_IMAGE_EDIT_TEMPLATE: Txt2ImgSize(
+        2048 * 2048, 2048 * 2048, 32, lambda wide, high: h3_image_size(max(1, round(wide)), max(1, round(high)))
+    ),
+    FLUX3_KLEIN_EDIT_TEMPLATE: Txt2ImgSize(1024 * 1024, FLUX3_KLEIN_TXT2IMG_MAX_AREA, 16),
+    MOSS_IMAGE_TEMPLATE: Txt2ImgSize(MOSS_IMAGE_AREA, MOSS_IMAGE_AREA, 16),
+    "sdxl_edit": Txt2ImgSize(SDXL_TXT2IMG_AREA, SDXL_TXT2IMG_AREA, 64),
+}
+
+
+def txt2img_size(model: ModelSpec, width: int, height: int) -> tuple[int, int] | None:
+    """The size a server's model generates at for a picture that will fill a ``width`` x ``height`` box.
+    A box the model can draw as it is (its sides multiples of the model's step, its area within a tenth of
+    the model's) is that size, so nothing is resampled afterwards: the panels' Square, Landscape and
+    Portrait are such sizes for every model but H3. Any other box gets its proportions (4:1 at most) at
+    the area the model was made for. None for a model without a rule of its own (the catalog's
+    checkpoints, which their profile sizes)."""
+    rule = TXT2IMG_SIZES.get(model.effective_template)
+    if rule is None:
+        return None
+    if min(width, height) < 1:
+        raise ValueError("Text to image needs positive dimensions")
+    area = float(width * height)
+    if (
+        width % rule.multiple == 0
+        and height % rule.multiple == 0
+        and 1 / TXT2IMG_MAX_RATIO <= width / height <= TXT2IMG_MAX_RATIO
+        and rule.low * (1 - TXT2IMG_AREA_SLACK) <= area <= rule.high * (1 + TXT2IMG_AREA_SLACK)
+    ):
+        return int(width), int(height)
+    ratio = _between(width / height, 1 / TXT2IMG_MAX_RATIO, TXT2IMG_MAX_RATIO)
+    wide, high = math.sqrt(area * ratio), math.sqrt(area / ratio)
+    if rule.fit is not None:
+        return rule.fit(wide, high)
+    return _area_size(wide, high, _between(area, rule.low, rule.high), rule.multiple)
+
+
+def _txt2img_batch(req: Txt2ImgRequest) -> int:
+    return max(1, int(req.sampling.batch))
+
+
+def _txt2img_loaders(g: Graph, req: Txt2ImgRequest, name: str, clip_type: str, **clip_inputs) -> None:
+    spec = req.model
+    if not all((spec.unet, spec.clip1, spec.vae)):
+        raise ValueError(f"{name} needs its diffusion model, text encoder and VAE")
+    if _is_gguf(spec.unet) or _is_gguf(spec.clip1):
+        raise ValueError(f"{name} requires native safetensors models")
+    g.add("unet", "UNETLoader", unet_name=spec.unet, weight_dtype="default")
+    g.add("clip", "CLIPLoader", clip_name=spec.clip1, type=clip_type, **clip_inputs)
+    g.add("vae", "VAELoader", vae_name=spec.vae)
+
+
+def _txt2img_finish(g: Graph, samples: list, filename_prefix: str) -> dict:
+    g.add("decode", "VAEDecode", samples=samples, vae=g.out("vae"))
+    g.add(OUTPUT_NODE, "SaveImage", images=g.out("decode"), filename_prefix=filename_prefix)
+    return g.to_dict()
+
+
+def build_fibo2_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """FIBO 2.0 from a prompt alone: its encoder with no picture attached returns the conditioning
+    and an empty latent of the requested size."""
     g = Graph()
-    if req.model.effective_template == "flux_fill":
+    _txt2img_loaders(g, req, "FIBO 2.0", "fibo2")
+    g.add(
+        "encode",
+        "TextEncodeFibo2",
+        clip=g.out("clip"),
+        prompt=req.prompt,
+        negative_prompt=req.negative or "",
+        width=int(req.width),
+        height=int(req.height),
+        batch_size=_txt2img_batch(req),
+    )
+    g.add(
+        "sampler",
+        "KSampler",
+        model=g.out("unet"),
+        positive=g.out("encode", 0),
+        negative=g.out("encode", 1),
+        latent_image=g.out("encode", 2),
+        seed=int(seed),
+        steps=int(req.sampling.steps),
+        cfg=float(req.sampling.cfg),
+        sampler_name="euler",
+        scheduler="simple",
+        denoise=1.0,
+    )
+    return _txt2img_finish(g, g.out("sampler"), filename_prefix)
+
+
+def build_qwen21_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """Qwen Image 2.1 from a prompt alone: the encoder without reference pictures, on an empty latent."""
+    g = Graph()
+    _txt2img_loaders(g, req, "Qwen Image 2.1", "qwen_image", device="default")
+    g.add(
+        "encode",
+        "TextEncodeQwenImage21",
+        clip=g.out("clip"),
+        prompt=req.prompt,
+        negative_prompt=req.negative or "",
+        resolution=QWEN21_RESOLUTION,
+    )
+    g.add("cache", "QwenImage21Cache", model=g.out("unet"), device="auto", dtype="default")
+    g.add("latent", "EmptyLatentImage", width=int(req.width), height=int(req.height), batch_size=_txt2img_batch(req))
+    if req.model.qwen21_lightning:
+        # The publisher's four sigmas, as the edit graph uses them.
+        g.add("guider", "BasicGuider", model=g.out("cache"), conditioning=g.out("encode", 0))
+        g.add("sigmas", "ManualSigmas", sigmas=QWEN21_LIGHTNING_SIGMAS)
+        g.add("sampler_select", "KSamplerSelect", sampler_name="euler")
+        g.add("noise", "RandomNoise", noise_seed=int(seed))
+        g.add(
+            "sampler",
+            "SamplerCustomAdvanced",
+            noise=g.out("noise"),
+            guider=g.out("guider"),
+            sampler=g.out("sampler_select"),
+            sigmas=g.out("sigmas"),
+            latent_image=g.out("latent"),
+        )
+    else:
+        g.add(
+            "sampler",
+            "KSampler",
+            model=g.out("cache"),
+            positive=g.out("encode", 0),
+            negative=g.out("encode", 1),
+            latent_image=g.out("latent"),
+            seed=int(seed),
+            steps=int(req.sampling.steps),
+            cfg=1.0,
+            sampler_name="euler",
+            scheduler="simple",
+            denoise=1.0,
+        )
+    return _txt2img_finish(g, g.out("sampler"), filename_prefix)
+
+
+def build_h3_image_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """MiniMax H3 Image from a prompt alone: its conditioning node without pictures gives the empty latent."""
+    g = Graph()
+    _txt2img_loaders(g, req, "MiniMax H3 Image", "minimax", device="default")
+    g.add(
+        "encode",
+        "MiniMaxH3ImageConditioning",
+        clip=g.out("clip"),
+        vae=g.out("vae"),
+        prompt=req.prompt,
+        width=int(req.width),
+        height=int(req.height),
+    )
+    g.add("negative", "ConditioningZeroOut", conditioning=g.out("encode", 0))
+    # The H3 transformer takes one latent at a time: one sampler per seed, joined for decoding.
+    sampler_inputs = dict(
+        model=g.out("unet"),
+        positive=g.out("encode", 0),
+        negative=g.out("negative"),
+        latent_image=g.out("encode", 1),
+        steps=6,
+        cfg=1.0,
+        sampler_name="euler",
+        scheduler="simple",
+        denoise=1.0,
+    )
+    g.add("sampler", "KSampler", seed=int(seed), **sampler_inputs)
+    samples = g.out("sampler")
+    for index in range(1, _txt2img_batch(req)):
+        variation = g.add(f"sampler_{index + 1}", "KSampler", seed=(int(seed) + index) % (1 << 64), **sampler_inputs)
+        joined = g.add(f"latents_{index + 1}", "LatentBatch", samples1=samples, samples2=g.out(variation))
+        samples = g.out(joined)
+    return _txt2img_finish(g, samples, filename_prefix)
+
+
+def build_flux3_klein_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """FLUX 3 Klein (distilled) from a prompt alone: plain text conditioning on an empty FLUX.2 latent,
+    with no reference node and the model's own sampling shift, as its text-to-image template has it."""
+    g = Graph()
+    _txt2img_loaders(g, req, "FLUX 3 Klein", "flux3", device="default")
+    g.add("prompt_positive", "CLIPTextEncode", clip=g.out("clip"), text=req.prompt)
+    g.add("prompt_negative", "CLIPTextEncode", clip=g.out("clip"), text=req.negative or "")
+    g.add(
+        "latent", "EmptyFlux2LatentImage", width=int(req.width), height=int(req.height), batch_size=_txt2img_batch(req)
+    )
+    g.add(
+        "sampler",
+        "KSampler",
+        model=g.out("unet"),
+        positive=g.out("prompt_positive"),
+        negative=g.out("prompt_negative"),
+        latent_image=g.out("latent"),
+        seed=int(seed),
+        steps=int(req.sampling.steps),
+        cfg=float(req.sampling.cfg),
+        sampler_name="euler",
+        scheduler="simple",
+        denoise=1.0,
+    )
+    return _txt2img_finish(g, g.out("sampler"), filename_prefix)
+
+
+def build_moss_image_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """MOSS-Image from a prompt alone, with no AnyPaint adapter: text conditioning on an empty FLUX.2
+    latent, skip-layer guidance on the negative branch."""
+    g = Graph()
+    _txt2img_loaders(g, req, "MOSS Image", "moss_image", device="default")
+    g.add(
+        "skip_layer",
+        "SkipLayerGuidanceDiTSimple",
+        model=g.out("unet"),
+        double_layers="",
+        single_layers=MOSS_IMAGE_SKIP_LAYER,
+        start_percent=0.0,
+        end_percent=MOSS_IMAGE_SKIP_END,
+    )
+    g.add("prompt_positive", "CLIPTextEncode", clip=g.out("clip"), text=req.prompt)
+    g.add("prompt_negative", "CLIPTextEncode", clip=g.out("clip"), text=req.negative or MOSS_IMAGE_NEGATIVE)
+    g.add(
+        "latent", "EmptyFlux2LatentImage", width=int(req.width), height=int(req.height), batch_size=_txt2img_batch(req)
+    )
+    g.add(
+        "sampler",
+        "KSampler",
+        model=g.out("skip_layer"),
+        positive=g.out("prompt_positive"),
+        negative=g.out("prompt_negative"),
+        latent_image=g.out("latent"),
+        seed=int(seed),
+        steps=int(req.sampling.steps),
+        cfg=float(req.sampling.cfg),
+        sampler_name=req.sampling.sampler,
+        scheduler=req.sampling.scheduler,
+        denoise=1.0,
+    )
+    return _txt2img_finish(g, g.out("sampler"), filename_prefix)
+
+
+TXT2IMG_BUILDERS = {
+    "fibo2_edit": build_fibo2_txt2img,
+    QWEN21_EDIT_TEMPLATE: build_qwen21_txt2img,
+    H3_IMAGE_EDIT_TEMPLATE: build_h3_image_txt2img,
+    FLUX3_KLEIN_EDIT_TEMPLATE: build_flux3_klein_txt2img,
+    MOSS_IMAGE_TEMPLATE: build_moss_image_txt2img,
+}
+# Models that only repaint a picture they are given: there is nothing for them to start from.
+NO_TXT2IMG_TEMPLATES = (
+    "qwen_edit",
+    "inpaint_model",
+    "lama_rmbg",
+    "sdxl_eraser",
+    "flux_eraser",
+    MOSS_ANYPAINT_TEMPLATE,
+    "sdxl_inpaint_edit",
+)
+
+
+def build_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """A picture from a prompt alone: a server model's own graph, else the checkpoint graph (the
+    catalog's SD 1.5 and SDXL models, and a server's ordinary SDXL checkpoints)."""
+    template = req.model.effective_template
+    if template == "flux_fill":
         raise ValueError("FLUX.1 Fill is an inpainting model; use it for Generative Fill or Expand")
-    if req.model.effective_template in ("qwen_edit", "inpaint_model", *SELECTION_EDIT_TEMPLATES):
+    if template in NO_TXT2IMG_TEMPLATES:
         raise ValueError("the active model does not support text to image")
+    builder = TXT2IMG_BUILDERS.get(template)
+    if builder is not None:
+        if not req.prompt.strip():
+            raise ValueError("Describe the picture first")
+        return builder(req, seed, filename_prefix)
+    g = Graph()
     model, clip, vae = _checkpoint(g, req.model.checkpoint)
     positive, negative = _prompts(g, clip, req.prompt, req.negative)
     g.add(

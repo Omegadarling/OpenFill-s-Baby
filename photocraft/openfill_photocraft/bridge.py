@@ -311,8 +311,9 @@ class PhotoCraftBridge:
         original_layers = self._flat_layers(image) if image.excluded_layers else []
         self.client.run("image.duplicate", name="OpenFill export", mergedOnly=not image.excluded_layers)
         duplicate = int(self.session().get("active"))
-        visible_rel, mask_rel = self._file("visible"), self._file("mask")
-        mask_doc = None
+        scratch = [duplicate]  # every document opened here, closed again on every path
+        visible_rel = self._file("visible")
+        mask_rel = None
         try:
             if image.excluded_layers:
                 copied_layers = self._layer_rows()
@@ -329,24 +330,57 @@ class PhotoCraftBridge:
                     if layer_id not in copied_ids:
                         raise BridgeError("A previous variation is missing from the document.")
                     self.client.run("layer.setProps", layer=copied_ids[layer_id], visible=False)
+                # A PNG save of a layered document flattens it and PhotoCraft shows a notice over the artist's work
+                # each time; a merged copy of the copy saves quietly. The layered copy stays open to host the selection.
+                self.client.run("image.duplicate", name="OpenFill export", mergedOnly=True)
+                scratch.append(int(self.session().get("active")))
             self.client.call("app.save", path=visible_rel)
             if has_selection:
-                self.activate(image)
-                self.client.run("select.saveSelection", name="OpenFill selection", document=duplicate)
-                self.client.run("document.activate", document=duplicate)
-                self.client.run("channel.duplicate", channel="OpenFill selection", document="new", name="OpenFill mask")
-                mask_doc = int(self.session().get("active"))
-                self.client.call("app.save", path=mask_rel)
+                mask_rel = self._save_selection(image, duplicate, scratch)
         finally:
-            for index in sorted((i for i in (duplicate, mask_doc) if i is not None), reverse=True):
-                self._close(index)
+            self._close_scratch(scratch)
             self.activate(image)
         visible = self._read(visible_rel).convert("RGBA")
         profile = visible.info.get("icc_profile") or b""
         image.rgb_profile = profile if profile[16:20] == b"RGB " and profile[36:40] == b"acsp" else None
-        selection = self._read(mask_rel).convert("L") if mask_doc is not None else None
+        selection = self._read(mask_rel).convert("L") if mask_rel is not None else None
         image._snapshot = (revision, visible, selection)
         return visible, selection
+
+    def _save_selection(self, image: PCImage, host: int, scratch: list[int]) -> str:
+        """Save ``image``'s selection as an 8-bit mask PNG (its exchange name) through ``host``, a same-size scratch
+        document. The mask document is added to ``scratch`` for the caller to close."""
+        self.activate(image)
+        self.client.run("select.saveSelection", name="OpenFill selection", document=host)
+        self.client.run("document.activate", document=host)
+        self.client.run("channel.duplicate", channel="OpenFill selection", document="new", name="OpenFill mask")
+        scratch.append(int(self.session().get("active")))
+        mask_rel = self._file("mask")
+        self.client.call("app.save", path=mask_rel)
+        return mask_rel
+
+    def _close_scratch(self, scratch: list[int]) -> None:
+        for index in sorted(scratch, reverse=True):  # the highest first: closing a tab moves the ones after it
+            self._close(index)
+
+    def capture_selection(self, image: PCImage) -> bool:
+        """Keep the document's selection as ``image.selection`` (canvas-sized, 8-bit, 255 = selected) without saving
+        or reading the picture: only the mask is written. False, and no selection kept, when nothing is selected."""
+        self.commit(image)
+        self.activate(image)
+        image.selection = None
+        if not self.client.run("document.inspect").get("hasSelection"):
+            return False
+        # The merged copy only hosts the selection's channel (the same size as the canvas); it is never saved.
+        self.client.run("image.duplicate", name="OpenFill export", mergedOnly=True)
+        scratch = [int(self.session().get("active"))]
+        try:
+            mask_rel = self._save_selection(image, scratch[0], scratch)
+        finally:
+            self._close_scratch(scratch)
+            self.activate(image)
+        image.selection = self._read(mask_rel).convert("L").tobytes()
+        return True
 
     def export_region(self, image: PCImage, rect: Rect, transparent_outside: bool = False) -> tuple[bytes, bytes]:
         """(opaque RGBA PNG, raw RGBA) of ``rect``; outside the canvas is transparent before
@@ -921,8 +955,13 @@ class PhotoCraftBridge:
     def clip_layers_to_canvas(self, image: PCImage) -> None:
         """PhotoCraft's crop already cuts the layers (deleteCroppedPixels)."""
 
-    def new_image_from_pngs(self, images: list[bytes], base_name: str, temp_dir: Path | None) -> PCImage:
-        """A new document from the first image; further variations become hidden layers."""
+    def new_image_from_pngs(
+        self, images: list[bytes], base_name: str, temp_dir: Path | None, size: tuple[int, int] | None = None
+    ) -> PCImage:
+        """A new document from the first image; further variations become hidden layers. With ``size`` the
+        document is that size whatever size the model drew at (Generate's picked size)."""
+        if size is not None:
+            images = [self._sized_png(data, size) for data in images]
         with Image.open(_io.BytesIO(images[0])) as im:
             first = im.convert("RGBA")
         # The document takes the file's name: make it the prompt's, not a temporary one.
@@ -956,6 +995,16 @@ class PhotoCraftBridge:
         if base is not None:
             self.client.run("layer.select", layer=base)
         return image
+
+    @staticmethod
+    def _sized_png(data: bytes, size: tuple[int, int]) -> bytes:
+        """``data`` as a PNG of ``size`` (unchanged when it already is)."""
+        with Image.open(_io.BytesIO(data)) as im:
+            if im.size == tuple(size):
+                return data
+            out = _io.BytesIO()
+            im.convert("RGBA").resize(tuple(size), Image.LANCZOS).save(out, "PNG", compress_level=1)
+            return out.getvalue()
 
     def finish(self, image: PCImage) -> None:
         """End of a job: the results go into the document (a failed job leaves it untouched)."""

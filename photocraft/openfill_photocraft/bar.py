@@ -28,6 +28,7 @@ from PIL import Image, ImageDraw
 from openfill.remote_models import H3_IMAGE_ID
 
 from . import edit_plan, ui
+from . import generate as gen
 from .cast import OPTION as CAST_OPTION
 from .edit_plan import AUTO_EDIT
 from .menu import Watcher
@@ -45,13 +46,14 @@ PREVIEW_MAX = (CW - 24, 230)
 THUMB_H = 72
 THUMB_COLUMNS = 5
 
-TABS = (("select", "Select"), ("fill", "Edit"), ("remove", "Remove"))
+TABS = ((gen.KIND, gen.TITLE), ("select", "Select"), ("fill", "Edit"), ("remove", "Remove"))
 EDIT_TOOLS = (("fill", "Fill"), ("expand", "Expand"), ("txt2img", "Create"))
 CREATE_SIZES = (("Square", 1024, 1024), ("Landscape", 1216, 832), ("Portrait", 832, 1216))
 STARTER = ("lama-big", "dreamshaper-8-inpainting")
 HEAD_H = 45  # the header and its divider
 FOOTER_H = 65  # the action bar: divider, 12 px, a 36 px button, 16 px
 GO = {
+    gen.KIND: gen.TITLE,
     "select": "Select by description",
     "fill": "Generate",
     "remove": "Remove",
@@ -59,6 +61,7 @@ GO = {
     "txt2img": "Create",
 }
 PLACEHOLDERS = {
+    gen.KIND: "Describe the picture you want.",
     "fill": "Describe what to add, or leave it empty to fill from the surroundings.",
     "expand": "Optional: describe what the new area shows.",
     "txt2img": "Describe the image you want.",
@@ -71,6 +74,8 @@ SETUP_TIPS = {  # the setup card's buttons, by label
     "Open model manager": CONTROLS["setup.models"],
 }
 NO_MODELS = "No models installed"
+# Marks of the context line that only say what it is about; they draw no icon (a square there read as a checkbox).
+NEUTRAL_MARKS = ("selection", "image")
 STATUS_COLOR = {"Ready": OK, "Not set up": WARN, "Checking...": DIM, "Starting the AI engine...": WARN}
 
 
@@ -555,6 +560,7 @@ class Bar:
             12,
         )
         self.target_seg.pack(side="left")
+        self.target_row = self.target_seg.master.master  # Generate shows the Size row without it
         self.target_buttons = {key: _SegKey(self.target_seg, key) for key in ("image", "layer")}
 
         # Options: variations and model
@@ -653,7 +659,10 @@ class Bar:
         ui.tip(self.prompt, c["prompt"])
         self.size_seg.set_tips(lambda key: c["size"] if key else "")
         self.target_seg.set_tips(lambda key: c.get(f"target.{key}", ""))
-        self.var_seg.set_tips(lambda key: c["variations"] if key else "")
+        # Generate's pictures arrive as layers with no picker, so its Variations tip says so.
+        self.var_seg.set_tips(
+            lambda key: c["variations.generate" if self.tab.get() == gen.KIND else "variations"] if key else ""
+        )
         self.model_box.set_tips(lambda: c["method" if self.tab.get() == "remove" else "model"], self._model_tip)
         ui.tip(self.reference_status, c["references"])
         ui.tip(self.thumbs, c["thumbs"])
@@ -670,7 +679,7 @@ class Bar:
         if label == ui.MANAGE:
             return tips.MANAGE
         model_id = self._model_ids.get(label)
-        return tips.model_tip(model_id, self.refresher.get().get("rows") or []) if model_id else ""
+        return tips.model_tip(model_id, self.refresher.get().get("rows") or [], self.tab.get()) if model_id else ""
 
     def _scene_tip(self, label: str) -> str:
         from . import tips
@@ -1048,7 +1057,7 @@ class Bar:
                 self._quick_remove = self.watcher.snapshot().get("selectionKey") or ""
             else:
                 self.generate()
-        elif action in ("fill", "txt2img", "expand", "", "panel") and "edit" not in self.sections.collapsed:
+        elif action in (gen.KIND, "fill", "txt2img", "expand", "", "panel") and "edit" not in self.sections.collapsed:
             self.root.focus_force()
             self.prompt.focus()
             self.prompt.select_all()
@@ -1087,7 +1096,8 @@ class Bar:
     def _select_tab(self, key: str) -> None:
         from .engine_routes import mode_for
 
-        if self.service.app_for(key).settings.remote_fibo and key not in ("select", "fill", "remove"):
+        # The existing server has no Expand or Create; Generate runs there with its text-to-image models.
+        if self.service.app_for(key).settings.remote_fibo and key not in (gen.KIND, "select", "fill", "remove"):
             key = "fill"
         self.model_box.close()
         if key != self.tab.get():
@@ -1100,12 +1110,13 @@ class Bar:
         self.model_label.set("Method" if key == "remove" else "Model")
         self.modes.set("fill" if key in ("expand", "txt2img") else key)
         self.edit_tools.set(key if key in dict(EDIT_TOOLS) else "fill")
-        self.sections.hidden = {"references", "generation"} if key == "select" else set()
+        # Generate takes nothing from the document: no reference images, no edit settings.
+        self.sections.hidden = {"references", "generation"} if key in ("select", gen.KIND) else set()
         self.sections.apply(self.service.app.settings.panel_layout)
         if key in PLACEHOLDERS:
             self.prompt.set_placeholder(
                 "Qwen and FIBO: describe the change. SDXL and MOSS AnyPaint: describe what should appear in the selection. Select All to edit the whole image."
-                if self.service.app_for(key).settings.remote_fibo
+                if self.service.app_for(key).settings.remote_fibo and key != gen.KIND
                 else PLACEHOLDERS[key]
             )
         self.go.set(label=GO[key])
@@ -1127,10 +1138,17 @@ class Bar:
             parts.extend((self.remove_scene_row, self.remove_line, self.remove_cast))
         if key == "expand":
             parts.append(self.expand_view)
-        if key in ("fill", "expand", "txt2img"):
+        if key in (gen.KIND, "fill", "expand", "txt2img"):
             parts.append(self.prompt)
-        if key == "txt2img":
+        # Generate picks a size only for a new image: with an image open the picture takes the canvas or selection.
+        self._shown["document_open"] = self._document_open()
+        if key == "txt2img" or (key == gen.KIND and not self._shown["document_open"]):
             parts.append(self.create_rows)
+        if (key == "txt2img") != bool(self.target_row.winfo_manager()):
+            if key == "txt2img":
+                self.target_row.pack(fill="x", pady=(8, 0))  # "Result as" is Create's alone
+            else:
+                self.target_row.pack_forget()
         if key != "select":
             parts.append(self.options)
         if key != "select" and self._shown.get("setup"):
@@ -1150,6 +1168,9 @@ class Bar:
             w.pack(fill="x", pady=(12, 0), anchor="w")
         for card in (self.setup, self.job):
             card.lift_corners()
+
+    def _document_open(self) -> bool:
+        return bool(self.watcher.snapshot().get("document"))
 
     def _layout_footer(self) -> None:
         button = self.cancel_button if self.service.state.snapshot()["state"] == "running" else self.go
@@ -1246,6 +1267,11 @@ class Bar:
             self.prefs["removal"] = label
             return
         model_id = self._model_ids.get(label)
+        if self.tab.get() == gen.KIND:
+            # Generate remembers its own model; the active model is Edit's.
+            self.prefs["generateModel"] = model_id or ""
+            self._save_prefs()
+            return
         if self.tab.get() == "fill":
             self.prefs["editModel"] = AUTO if model_id == AUTO_EDIT else ""  # a picked model ends Automatic
         facts = self.refresher.get()
@@ -1270,7 +1296,9 @@ class Bar:
         independent_removal = kind == "remove" and (
             self.service.app_for(kind).settings.remote_fibo or self._model() == TEXTURE_REMOVAL
         )
-        generation_options = {} if independent_removal else self.settings_view.generation_options()
+        # Generate's picture takes nothing from the document, so the edit settings do not apply to it.
+        no_settings = independent_removal or kind == gen.KIND
+        generation_options = {} if no_settings else self.settings_view.generation_options()
         if generation_options is None:
             self.select_view("generation")
             return
@@ -1317,6 +1345,17 @@ class Bar:
                 except Exception:
                     self.expand_view.end_job(False)
                     raise
+            elif kind == gen.KIND:
+                if not prompt:
+                    self._say(gen.PROMPT_NEEDED, BAD)
+                    return
+                # The size only counts with no image open: the service makes a new image of it.
+                _, w, h = next(s for s in CREATE_SIZES if s[0] == self.size_name.get())
+                body.update(prompt=prompt, negative="", width=w, height=h)
+                current_facts = self.refresher.get()
+                if "source" in current_facts:
+                    body["engineSource"] = current_facts["source"]
+                self.service.start(gen.KIND, body)
             else:
                 if not prompt:
                     self._say("Describe the image first.", BAD)
@@ -1329,7 +1368,7 @@ class Bar:
         except Exception as err:  # noqa: BLE001
             self._say(str(err), BAD)
             return
-        if not independent_removal:
+        if not no_settings:
             self.settings_view.generation_submitted()
         self._say("")
         if kind != "remove":
@@ -1447,6 +1486,11 @@ class Bar:
             wanted = self.prefs.get("removal", "")
             if wanted == "Local removal (automatic)":
                 wanted = TEXTURE_LABEL
+        elif tab == gen.KIND:
+            # The models that start from text, under their own remembered pick (not the active Edit model).
+            choices = {name: i for i, name in models.get(gen.CAPABILITY, [])}
+            first = gen.default_model(choices.values(), self.prefs.get("generateModel", ""))
+            wanted = next((name for name, i in choices.items() if i == first), "")
         else:
             choices = (
                 fill_choices(shown_facts, existing_server=self.service.app_for(tab).settings.remote_fibo)
@@ -1472,7 +1516,7 @@ class Bar:
             shown = "Checking..."
         elif not names:
             has_options = bool(
-                all_models.get(tab)
+                all_models.get(gen.CAPABILITY if tab == gen.KIND else tab)
                 or (tab in ("fill", "remove") and (all_models.get("remove") or all_models.get("fill")))
             )
             shown = "No models shown" if has_options else NO_MODELS
@@ -1557,6 +1601,12 @@ class Bar:
             if doc and sel and self.target.get() == "layer":
                 return f"A layer in {doc['name']}, on the selection ({sel[2]} x {sel[3]} px)", DIM, "selection"
             return "Makes a new image" + (f", or a layer in {doc['name']}" if doc else ""), DIM, "image"
+        if tab == gen.KIND:  # works with no image open too: it makes one
+            if not doc:
+                return "Makes a new image", DIM, "image"
+            if sel:
+                return f"{doc['name']} · new layer in the selection ({sel[2]} × {sel[3]} px)", DIM, "selection"
+            return f"{doc['name']} · new layer, {doc.get('width', 0)} × {doc.get('height', 0)} px", DIM, "image"
         if not doc:
             return "Open an image in PhotoCraft.", DIM, "image"
         if tab == "select":
@@ -1586,7 +1636,16 @@ class Bar:
         if self._shown.get("context") != key:
             self._shown["context"] = key
             self.context.configure(text=text, fg=color)
-            self.context_icon.configure(image=ui.icon(mark, color, 14, BG))
+            # Only status notes carry an icon; without one the text starts at the left edge.
+            if mark in NEUTRAL_MARKS:
+                if self.context_icon.winfo_manager():
+                    self.context_icon.pack_forget()
+                    self.context.pack_configure(padx=0)
+            else:
+                self.context_icon.configure(image=ui.icon(mark, color, 14, BG))
+                if not self.context_icon.winfo_manager():
+                    self.context_icon.pack(side="left", anchor="n", pady=(1, 0), before=self.context)
+                    self.context.pack_configure(padx=(6, 0))
 
     def _tick(self) -> None:
         try:
@@ -1622,6 +1681,8 @@ class Bar:
         facts = self.refresher.get()
         self.sections.apply(self.service.app.settings.panel_layout)
         self._follow_options()
+        if self.tab.get() == gen.KIND and self._document_open() != self._shown.get("document_open"):
+            self._layout_main()  # an image opened or closed: Generate's Size row comes or goes
         self._update_context()
         self._fill_models()
         if self._quick_remove:
@@ -1654,9 +1715,13 @@ class Bar:
         if self.collapsed:
             if st["state"] == "running":
                 kind = "Remove" if (st["title"] or "").startswith(("Remove", "Object")) else None
-                kind = kind or {"select": "Select", "fill": "Edit", "expand": "Expand", "txt2img": "Create"}.get(
-                    st["kind"], "Working"
-                )
+                kind = kind or {
+                    gen.KIND: gen.TITLE,
+                    "select": "Select",
+                    "fill": "Edit",
+                    "expand": "Expand",
+                    "txt2img": "Create",
+                }.get(st["kind"], "Working")
                 self._draw_pill(f"{kind}: {int(st['fraction'] * 100)}%", ACCENT, st["fraction"])
             elif st["state"] == "done" and st["variations"]:
                 self.expand()  # pick a variation
@@ -1717,13 +1782,21 @@ class Bar:
         elif facts.get("download"):
             d = facts["download"]
             key = ("download", "download", ACCENT, f"Downloading {short_name(d['name'])}", "You can keep working.", ())
-        elif facts.get("comfy_ok") and not (facts.get("models") or {}).get("fill"):
+        elif facts.get("comfy_ok") and not (facts.get("models") or {}).get(
+            gen.CAPABILITY if self.tab.get() == gen.KIND else "fill"
+        ):
             key = (
                 "models",
                 "warn",
                 WARN,
-                "No models installed",
-                "Install at least one model to start. LaMa and DreamShaper 8 (2.2 GB) cover every tool.",
+                *(
+                    gen.no_models(bool(self.service.app_for(self.tab.get()).settings.remote_fibo))
+                    if self.tab.get() == gen.KIND
+                    else (
+                        NO_MODELS,
+                        "Install at least one model to start. LaMa and DreamShaper 8 (2.2 GB) cover every tool.",
+                    )
+                ),
                 (("Open model manager", "accent", lambda: self.select_view("models")),),
             )
         shown_key = (*key[:5], tuple(b[0] for b in key[5])) if key else ()
@@ -1779,7 +1852,7 @@ class Bar:
             self._update_preview(st)
             self._update_variations(st)
             return
-        title = st["title"] or st["kind"]
+        title = st["title"] or (gen.TITLE if st["kind"] == gen.KIND else st["kind"])
         if self.job_title.cget("text") != title:
             self.job_title.configure(text=title)
         model = short_name(st["model"] or "")

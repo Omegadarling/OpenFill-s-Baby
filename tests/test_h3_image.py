@@ -33,7 +33,7 @@ class H3ImageTests(unittest.TestCase):
             with self.subTest(encoder=encoder):
                 (entry,) = remote_models._discover_h3_image(self.client(encoder), "host")
                 self.assertEqual(entry.id, remote_models.H3_IMAGE_ID)
-                self.assertEqual(entry.capabilities, ("fill", "edit", "remove"))
+                self.assertEqual(entry.capabilities, ("fill", "edit", "remove", "txt2img"))
                 self.assertEqual(next(f.dest for f in entry.files if f.role == "clip1"), "text_encoders/" + encoder)
         self.assertEqual(remote_models._discover_h3_image(self.client("unrelated.safetensors"), "host"), [])
         both = ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]

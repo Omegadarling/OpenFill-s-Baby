@@ -72,6 +72,86 @@ class TipTextTests(unittest.TestCase):
         lettering = next(scene for scene in scenes if scene["scene"] == "Covered lettering")
         self.assertTrue(tips.scene_tip(lettering["scene"], lettering).startswith("Picks no method"))
 
+    def test_in_generate_a_models_tip_is_about_drawing_not_editing(self):
+        from openfill_photocraft import generate
+
+        can = [
+            remote_models.FLUX3_KLEIN_ID,
+            remote_models.QWEN21_FULL_ID,
+            remote_models.QWEN21_LIGHTNING_ID,
+            remote_models.H3_IMAGE_ID,
+            remote_models.DEV_ID,
+            remote_models.TURBO_ID,
+            remote_models.DEV_HERETIC_ID,
+            remote_models.TURBO_HERETIC_ID,
+            remote_models.MOSS_IMAGE_ID,
+        ]
+        for model_id in can:
+            with self.subTest(model_id):
+                text = tips.model_tip(model_id, (), generate.KIND)
+                self.assertTrue(text)
+                for wrong in ("For Remove", "the change", "edits the selection", "rated"):
+                    self.assertNotIn(wrong, text)
+                if model_id != remote_models.MOSS_IMAGE_ID:  # MOSS Image has one tip: it only generates
+                    self.assertIn("Describe the whole picture.", text)
+                    self.assertNotEqual(text, tips.model_tip(model_id))
+        # The steps each tip names are the ones the app runs the model with: asked of the sampler, not written twice.
+        from types import SimpleNamespace
+
+        from openfill.app import App
+        from openfill.backend import (
+            FLUX3_KLEIN_EDIT_TEMPLATE,
+            H3_IMAGE_EDIT_TEMPLATE,
+            QWEN21_EDIT_TEMPLATE,
+            QWEN21_LIGHTNING_FILE,
+            ModelSpec,
+        )
+
+        app = SimpleNamespace(
+            settings=SimpleNamespace(steps=20, cfg=7.0, sampler="euler", scheduler="normal", denoise=1.0)
+        )
+        specs = {
+            remote_models.FLUX3_KLEIN_ID: ModelSpec(
+                arch="flux3_klein", template=FLUX3_KLEIN_EDIT_TEMPLATE, unet="klein.safetensors"
+            ),
+            remote_models.QWEN21_FULL_ID: ModelSpec(
+                arch="qwen21", template=QWEN21_EDIT_TEMPLATE, unet="qwen_image_2.1.safetensors"
+            ),
+            remote_models.QWEN21_LIGHTNING_ID: ModelSpec(
+                arch="qwen21", template=QWEN21_EDIT_TEMPLATE, unet=QWEN21_LIGHTNING_FILE
+            ),
+            remote_models.H3_IMAGE_ID: ModelSpec(
+                arch="h3_image", template=H3_IMAGE_EDIT_TEMPLATE, unet="h3.safetensors"
+            ),
+            remote_models.DEV_ID: ModelSpec(arch="fibo2", unet="fibo2_dev_nvfp4.safetensors"),
+            remote_models.TURBO_ID: ModelSpec(arch="fibo2", unet="fibo2_edit_turbo.safetensors"),
+        }
+        for model_id, spec in specs.items():
+            steps = App.sampling(app, spec, 1, 42).steps
+            self.assertIn(f"in {steps} steps", tips.GENERATE[model_id], model_id)
+        self.assertEqual({App.sampling(app, spec, 1, 42).steps for spec in specs.values()}, {16, 25, 4, 6, 30})
+        sdxl = App.sampling(app, ModelSpec(arch="sdxl", template="sdxl_edit", checkpoint="x.safetensors"), 1, 42).steps
+        self.assertIn(f"in {sdxl} steps", tips.GENERATE_TEMPLATES["sdxl_edit"])
+        rows = [
+            {"id": "remote-sdxl-a", "template": "sdxl_edit", "capabilities": ["fill", "edit", "txt2img"]},
+            {"id": "catalog-model", "template": "sd15_inpaint", "capabilities": ["fill", "txt2img"]},
+            {"id": "edit-only", "template": "sdxl_inpaint_edit", "capabilities": ["fill", "edit"]},
+        ]
+        self.assertIn("SDXL checkpoint", tips.model_tip("remote-sdxl-a", rows, generate.KIND))
+        self.assertEqual(tips.model_tip("catalog-model", rows, generate.KIND), tips.GENERATE_ANY)
+        self.assertEqual(set(tips.generate_tips(rows)), {"remote-sdxl-a", "catalog-model"})  # only what can generate
+        self.assertIn("75% change strength", tips.model_tip("remote-sdxl-a", rows))  # the Edit tip is unchanged
+
+    def test_generates_variations_tip_promises_no_picker(self):
+        self.assertIn("pick one", tips.CONTROLS["variations"])
+        self.assertNotIn("pick", tips.CONTROLS["variations.generate"])
+        self.assertIn("Layers panel", tips.CONTROLS["variations.generate"])
+        from openfill_photocraft import generate
+
+        self.assertEqual(tips.page()["generateNone"], [generate.NO_MODELS_TITLE, generate.NO_MODELS])
+        self.assertIn("Manage Models", generate.NO_MODELS)  # the managed engine: what to do next
+        self.assertIn("a new image when none is open", tips.CONTROLS["mode.generate"])
+
 
 class BrowserViewTests(unittest.TestCase):
     def setUp(self):
@@ -97,8 +177,21 @@ class BrowserViewTests(unittest.TestCase):
     def test_the_go_button_and_dropdowns_are_tipped_for_the_current_mode(self):
         for needle in ('c[mode==="remove"?"method":"model"]', '$("go").title=c["go."+mode]', "TIPS.manage"):
             self.assertIn(needle, self.html)
-        for mode in ("select", "fill", "remove", "expand", "txt2img"):
+        for mode in ("generate", "select", "fill", "remove", "expand", "txt2img"):
             self.assertIn(f"go.{mode}", tips.CONTROLS)
+
+    def test_every_mode_and_tool_the_page_offers_has_a_mode_and_go_tip(self):
+        from openfill_photocraft.bar import EDIT_TOOLS, TABS
+
+        modes = set(re.findall(r'data-mode="([^"$]+)"', self.html)) | {key for key, _label in TABS}
+        tools = set(re.findall(r'data-tool="([^"$]+)"', self.html)) | {key for key, _label in EDIT_TOOLS}
+        self.assertIn("generate", modes)
+        for mode in modes:
+            self.assertIn(f"mode.{mode}", tips.CONTROLS)
+            self.assertIn(f"go.{mode}", tips.CONTROLS)
+        for tool in tools:
+            self.assertIn(f"tool.{tool}", tips.CONTROLS)
+            self.assertIn(f"go.{tool}", tips.CONTROLS)
 
 
 class ServedTipTests(unittest.TestCase):
@@ -110,7 +203,11 @@ class ServedTipTests(unittest.TestCase):
         from openfill_photocraft.web import Api, serve
 
         api = Api(Mock())
-        api.models = lambda mode="edit": {"rows": [{"id": remote_models.ROREM_ID, "template": "sdxl_eraser"}]}
+        rows = [
+            {"id": remote_models.ROREM_ID, "template": "sdxl_eraser"},
+            {"id": remote_models.FLUX3_KLEIN_ID, "capabilities": ["fill", "txt2img"]},
+        ]
+        api.models = lambda mode="edit": {"rows": rows}
         server, url = serve(api, 0)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -124,7 +221,12 @@ class ServedTipTests(unittest.TestCase):
         self.assertEqual(get("/api/tips")["controls"], tips.CONTROLS)
         models = get("/api/models?mode=remove")
         self.assertEqual(models["tips"][remote_models.ROREM_ID], tips.MODELS[remote_models.ROREM_ID])
-        self.assertEqual(len(models["rows"]), 1)
+        self.assertEqual(len(models["rows"]), 2)
+        # Generate's own tips come with the list, only for the models that can start from a description.
+        self.assertEqual(models["generateTips"], tips.generate_tips(rows))
+        self.assertEqual(
+            models["generateTips"], {remote_models.FLUX3_KLEIN_ID: tips.GENERATE[remote_models.FLUX3_KLEIN_ID]}
+        )
 
 
 class NativeTipTests(unittest.TestCase):

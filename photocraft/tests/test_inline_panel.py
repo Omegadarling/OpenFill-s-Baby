@@ -182,7 +182,10 @@ class InlinePanelTests(unittest.TestCase):
         untipped = [widget for widget in walk(bar.root) if isinstance(widget, kinds) and not hasattr(widget, "tip_text")]
         self.assertEqual(untipped, [])
         self.assertEqual(ui.tip_of(bar.modes, SimpleNamespace(x=ui.CW - 10)), tips.CONTROLS["mode.remove"])
-        self.assertEqual(ui.tip_of(bar.go), tips.CONTROLS["go.fill"])
+        self.assertEqual(ui.tip_of(bar.modes, SimpleNamespace(x=10)), tips.CONTROLS["mode.generate"])
+        self.assertEqual(ui.tip_of(bar.go), tips.CONTROLS["go.fill"])  # the panel opens on Edit
+        bar.tab.set("generate")
+        self.assertEqual(ui.tip_of(bar.go), tips.CONTROLS["go.generate"])
         bar.tab.set("remove")
         self.assertEqual(ui.tip_of(bar.go), tips.CONTROLS["go.remove"])
         self.assertTrue(ui.tip_of(bar.model_box).startswith(tips.CONTROLS["method"]))
@@ -290,7 +293,7 @@ class InlinePanelTests(unittest.TestCase):
         bar.tab_buttons["remove"].invoke()
         self.assertFalse(view.winfo_manager())
         self.assertTrue(bar.options.winfo_manager())
-        self.assertEqual(list(bar.tab_buttons), ["select", "fill", "remove"])
+        self.assertEqual(list(bar.tab_buttons), ["generate", "select", "fill", "remove"])
 
     def test_drag_and_collapse_persist_and_restore(self):
         from openfill_photocraft.panels import SectionStack

@@ -15,6 +15,7 @@ from .backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
+    MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
     QWEN21_FULL_FILE,
     QWEN21_LIGHTNING_FILE,
@@ -47,6 +48,12 @@ MOSS_ANYPAINT_LORA = "moss_anypaint_rank32.safetensors"
 # lodestones' Base 8-step DMD2 adapter. The KroMOSS install published the same file
 # (SHA-256 7683fe1f...f6f2) under its own name; both spellings are one adapter.
 MOSS_DMD2_FILES = ("lora_dmd2.safetensors", "kromoss_8-step_dmd2.safetensors")
+# MOSS-Image on its own, for a picture from a prompt alone (Generate). SFT is the fine-tuned model its
+# text-to-image workflow is published with; Base, the one AnyPaint needs, generates too.
+MOSS_IMAGE_ID = "remote-moss-image"
+MOSS_SFT_FILES = ("moss_image_sft_int8_convrot.safetensors", "moss_image_sft_bf16.safetensors")
+MOSS_IMAGE_NODES = ("EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple")
+MOSS_IMAGE_SAMPLER = "er_sde"
 # FLUX 3 Image Klein (ComfyUI packaging from black-forest-labs/flux-3-image-klein-comfy). Its files sit in their own
 # subfolders, so discovery matches the full path and never a bare filename.
 FLUX3_KLEIN_ID = "remote-flux3-klein-nvfp4"
@@ -107,6 +114,50 @@ def _discover_moss_anypaint(client: ComfyClient, source_label: str) -> list[Mode
     ]
 
 
+def _discover_moss_image(client: ComfyClient, source_label: str) -> list[ModelEntry]:
+    """Offer MOSS-Image for text to image when its nodes, its sampler and its three files are visible."""
+    if not all(client.object_info(node).get(node) for node in MOSS_IMAGE_NODES):
+        return []
+    if MOSS_IMAGE_SAMPLER not in _options(client.object_info("KSampler"), "KSampler", "sampler_name"):
+        return []
+    names = _options(client.object_info("UNETLoader"), "UNETLoader", "unet_name")
+    sft = _first_filename(names, MOSS_SFT_FILES)
+    unet = sft or _first_filename(names, MOSS_BASE_FILES)
+    clip_info = client.object_info("CLIPLoader")
+    if not unet or "moss_image" not in _options(clip_info, "CLIPLoader", "type"):
+        return []
+    encoder = _first_filename(_options(clip_info, "CLIPLoader", "clip_name"), MOSS_ENCODER_FILES)
+    vae = _filename(_options(client.object_info("VAELoader"), "VAELoader", "vae_name"), MOSS_VAE_FILE)
+    if not (encoder and vae):
+        return []
+    return [
+        ModelEntry(
+            id=MOSS_IMAGE_ID,
+            name=f"MOSS Image {'SFT' if sft else 'Base'} · {source_label}",
+            tier="edit",
+            capabilities=("txt2img",),
+            arch="moss_image",
+            template=MOSS_IMAGE_TEMPLATE,
+            page="https://huggingface.co/Comfy-Org/MOSS-Image",
+            license_name="Apache-2.0",
+            license_url="https://huggingface.co/OpenMOSS-Team/MOSS-Image",
+            gated=False,
+            source_type="first-party",
+            uploader="Comfy-Org (OpenMOSS)",
+            min_vram_gb=16,
+            requires_nodes=(),
+            requires_models=(),
+            source="remote",
+            family="moss-image",
+            files=(
+                FileSpec("unet", "", "diffusion_models/" + unet),
+                FileSpec("clip1", "", "text_encoders/" + encoder),
+                FileSpec("vae", "", "vae/" + vae),
+            ),
+        )
+    ]
+
+
 def _server_path(names: list[str], wanted: str) -> str:
     """The server's spelling of ``wanted`` (a path under the model folder), or "" when it is not visible."""
     return next((name for name in names if name.replace("\\", "/").lower() == wanted.lower()), "")
@@ -129,7 +180,7 @@ def _discover_flux3_klein(client: ComfyClient, source_label: str) -> list[ModelE
             id=FLUX3_KLEIN_ID,
             name=f"FLUX 3 Image Klein NVFP4 · {source_label}",
             tier="edit",
-            capabilities=("fill", "edit", "remove"),
+            capabilities=("fill", "edit", "remove", "txt2img"),
             arch="flux3_klein",
             template=FLUX3_KLEIN_EDIT_TEMPLATE,
             page="https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy",
@@ -178,7 +229,7 @@ def _discover_h3_image(client: ComfyClient, source_label: str) -> list[ModelEntr
             id=H3_IMAGE_ID,
             name=f"MiniMax H3 Image · {source_label}",
             tier="edit",
-            capabilities=("fill", "edit", "remove"),
+            capabilities=("fill", "edit", "remove", "txt2img"),
             arch="h3_image",
             template=H3_IMAGE_EDIT_TEMPLATE,
             page="https://huggingface.co/Comfy-Org/MiniMax-H3-Image",
@@ -210,6 +261,10 @@ def _filename(names: list[str], wanted: str) -> str:
     matches = [n for n in names if PurePosixPath(n.replace("\\", "/")).name.lower() == wanted.lower()]
     # Prefer a top-level exact filename; otherwise retain the server's folder spelling.
     return next((n for n in matches if n.lower() == wanted.lower()), min(matches, key=len, default=""))
+
+
+# What each FIBO model is offered for. "txt2img" is Generate: a picture from a prompt alone.
+FIBO_CAPABILITIES = {DEV_ID: ("fill", "edit", "remove", "txt2img"), TURBO_ID: ("fill", "edit", "txt2img")}
 
 
 def _discover_fibo(client: ComfyClient, source_label: str = "Local ComfyUI") -> list[ModelEntry]:
@@ -256,7 +311,7 @@ def _discover_fibo(client: ComfyClient, source_label: str = "Local ComfyUI") -> 
                 id=mid,
                 name=f"{name} · Original · {source_label}",
                 tier="edit",
-                capabilities=("fill", "edit", "remove") if mid == DEV_ID else ("fill", "edit"),
+                capabilities=FIBO_CAPABILITIES[mid],
                 arch="fibo2",
                 template="fibo2_edit",
                 page=page,
@@ -290,7 +345,8 @@ def _discover_fibo(client: ComfyClient, source_label: str = "Local ComfyUI") -> 
                     entry,
                     id=entry.id + "-heretic",
                     name=entry.name.replace(" · Original · ", " · Heretic · "),
-                    capabilities=("fill", "edit"),
+                    # Removal was verified with the original encoder only.
+                    capabilities=tuple(c for c in entry.capabilities if c != "remove"),
                     files=tuple(
                         FileSpec("clip1", "", "text_encoders/" + heretic) if file.role == "clip1" else file
                         for file in entry.files
@@ -300,6 +356,12 @@ def _discover_fibo(client: ComfyClient, source_label: str = "Local ComfyUI") -> 
             ]
         )
     return entries
+
+
+QWEN21_CAPABILITIES = {
+    QWEN21_FULL_ID: ("fill", "edit", "txt2img"),
+    QWEN21_LIGHTNING_ID: ("fill", "edit", "remove", "txt2img"),
+}
 
 
 def _discover_qwen21(client: ComfyClient, source_label: str) -> list[ModelEntry]:
@@ -343,7 +405,7 @@ def _discover_qwen21(client: ComfyClient, source_label: str) -> list[ModelEntry]
                     id=mid,
                     name=f"{label} · {source_label}",
                     tier="edit",
-                    capabilities=("fill", "edit", "remove") if mid == QWEN21_LIGHTNING_ID else ("fill", "edit"),
+                    capabilities=QWEN21_CAPABILITIES[mid],
                     arch="qwen_image",
                     template=QWEN21_EDIT_TEMPLATE,
                     page=page,
@@ -462,6 +524,7 @@ def discover(client: ComfyClient, source_label: str = "Local ComfyUI") -> list[M
         ("Qwen Image 2.1", _discover_qwen21),
         ("MiniMax H3 Image", _discover_h3_image),
         ("MOSS AnyPaint", _discover_moss_anypaint),
+        ("MOSS Image", _discover_moss_image),
         ("FLUX 3 Klein", _discover_flux3_klein),
         ("LaMa", _discover_lama),
         ("RORem", _discover_rorem),

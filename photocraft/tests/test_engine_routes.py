@@ -1,16 +1,20 @@
 """Per-mode engine changes cannot redirect a job, its cancellation or its inventory."""
 
 import json
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from openfill_photocraft.engine_routes import HELPER, SHARED, EngineRoutes
-from openfill_photocraft.service import JobState, Service
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "photocraft"), str(ROOT / "gimp-openfill")]
 
-from openfill.config import Settings
+from openfill_photocraft.engine_routes import HELPER, SHARED, EngineRoutes, mode_for  # noqa: E402
+from openfill_photocraft.service import JobState, Service  # noqa: E402
+
+from openfill.config import Settings  # noqa: E402
 
 
 class RoutingTests(unittest.TestCase):
@@ -26,7 +30,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_default_uses_one_engine_even_with_old_selection_config(self):
         self.assertFalse(self.routes.enabled)
-        for mode in ("select", "fill", "remove", "expand", "txt2img"):
+        for mode in ("select", "fill", "remove", "expand", "txt2img", "generate"):
             self.assertIs(self.routes.app_for(mode), self.app)
         self.assertFalse(self.routes.sessions)
 
@@ -81,3 +85,9 @@ class RoutingTests(unittest.TestCase):
         service.cancel()
         service._job_app._active_backend.cancel.assert_called_once_with()
         self.app._active_backend.cancel.assert_not_called()
+
+    def test_generate_runs_on_the_edit_engine_like_fill(self):
+        self.assertEqual(mode_for("generate"), mode_for("fill"))
+        self.routes.save(True, self.choices)
+        self.assertIs(self.routes.app_for("generate"), self.routes.app_for("fill"))
+        self.assertEqual(self.routes.app_for("generate").server.url(), self.choices["edit"])

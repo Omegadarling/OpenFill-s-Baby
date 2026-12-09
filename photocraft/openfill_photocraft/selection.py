@@ -13,10 +13,36 @@ from PIL import Image, ImageChops
 from openfill.supervisor import read_json, write_json
 
 from .bridge import PCImage
+from .control import ControlError
 from .selection_advice import document_key
 from .wevisone import DEFAULT_QUERY, NothingFound, WeVisOne
 
 STALE = "The document or selection changed. Use the updated preview and try again."
+# The merged copy a layered document is read through. The document watcher ignores tabs of this name (menu.SCRATCH_NAME).
+COPY_NAME = "OpenFill export"
+NO_COPY = "PhotoCraft did not bring up the copy the preview is read from. OpenFill tries again in a moment."
+# What tells one tab from another in the session's list (its position can change when another tab closes).
+TAB_IDENTITY = ("name", "path", "width", "height")
+# Where a document is sampled (fractions of its width and height) to tell its merged copy from the copy of another
+# tab of the same size. PhotoCraft 0.24.3 gives a composite pixel as [r, g, b, a] from 0 to 1 in every mode and depth,
+# and a document and its merged copy agree within 0.009 (CMYK; 0.002 in RGB, also under faint layers; less in 16 bit).
+PROBE_POINTS = (
+    (0.5, 0.5),
+    (0.17, 0.21),
+    (0.83, 0.19),
+    (0.21, 0.81),
+    (0.79, 0.83),
+    (0.5, 0.16),
+    (0.15, 0.5),
+    (0.85, 0.52),
+    (0.48, 0.86),
+)
+# Read as well when those all show one colour (a plain or empty background), which tells one picture from no other.
+PROBE_MORE = tuple(((column + 0.5) / 4, (row + 0.5) / 4) for row in range(4) for column in range(4))
+PROBE_TOLERANCE = 0.03
+# A copy that differs from its unchanged document this many reads in a row is not another document's (that takes a
+# click in one instant): the pixels of that document cannot be compared, and its size alone is trusted from then on.
+PROBE_DOUBTS = 2
 OPERATIONS = {"replace": "new", "add": "add", "subtract": "subtract"}
 DEFAULT_GROW_PIXELS = 4
 MAX_GROW_PIXELS = 500
@@ -77,6 +103,42 @@ def key_for(index, doc):
     )
 
 
+def tab_size(row):
+    return (row.get("width"), row.get("height"))
+
+
+def copies(tabs):
+    """The tabs named as the merged copy is, lowest first."""
+    return sorted(tab for tab, row in tabs.items() if row.get("name") == COPY_NAME)
+
+
+def newest_copy(tabs, leftovers):
+    """The tab of the merged copy just made: the last of its name when there are more of them than the
+    ``leftovers`` open before it. PhotoCraft adds a new tab after the others and keeps the name it is given."""
+    named = copies(tabs)
+    return named[-1] if len(named) > leftovers else None
+
+
+def rivals(tabs, size, *not_these):
+    """The rows of the tabs of ``size`` other than ``not_these``: what a copy of that size could also be a copy of."""
+    return [row for tab, row in tabs.items() if tab not in not_these and tab_size(row) == size]
+
+
+def same_pixels(one, other):
+    """Whether two samples of the same points (``Selection._sample``) can be of one picture: every channel of every
+    point agrees, as a document and its merged copy do."""
+    return len(one) == len(other) and all(
+        abs(a - b) <= PROBE_TOLERANCE
+        for first, second in zip(one, other, strict=True)
+        for a, b in zip(first, second, strict=True)
+    )
+
+
+def plain(sample):
+    """Whether every point of a sample shows the same colour."""
+    return same_pixels(sample, [sample[0]] * len(sample))
+
+
 def active(client, expected):
     view = client.call("ui.inspect")
     doc = view.get("document") or {}
@@ -95,6 +157,12 @@ class Selection:
         self.key, self.source, self.preview = "", None, None
         self.matte_key, self.matte = "", None
         self.document, self.revision, self.history = None, None, []
+        # The documents (index, path, name) whose direct PNG save answered with a warning: PhotoCraft showed a
+        # notice for it, so they are read through a merged copy from then on.
+        self._warned = set()
+        # Documents whose merged copy is not compared with them pixel by pixel any more, and the last such
+        # comparison that failed, ((document, revision), times in a row): see ``_doubt``.
+        self._unsampled, self._doubted = set(), None
         self._settings_path = Path(bridge.profile) / "selection-settings.json"
         stored = read_json(self._settings_path)
         self.grow_pixels = saved_grow_pixels(stored.get("grow_pixels") if isinstance(stored, dict) else None)
@@ -106,7 +174,9 @@ class Selection:
         if self.key == key and (not show_mask or self.preview["maskShown"] or not has_mask):
             return self.preview
 
-        document = (index, doc.get("path"), doc["name"], doc["width"], doc["height"], doc.get("activeLayer"))
+        # The active layer is left out: choosing another layer does not change the flat picture. With the same
+        # revision and history nothing else did either; new steps keep it only when they all touch the selection alone.
+        document = (index, doc.get("path"), doc["name"], doc["width"], doc["height"])
         history = doc.get("history") or []
         steps = history[len(self.history) :]
         revision = doc.get("revision")
@@ -116,7 +186,6 @@ class Selection:
             and self.revision is not None
             and revision == self.revision + len(steps)
             and history[: len(self.history)] == self.history
-            and (key == self.key or bool(steps))
             and all(step in MASK_ONLY_EDITS for step in steps)
         )
         mask = self.matte if self.matte_key == key and has_mask else None
@@ -125,14 +194,7 @@ class Selection:
             # document. Only the artist's explicit overlay request takes this path.
             full, mask = self.bridge._snapshot(PCImage(self.bridge, doc["name"], index))
         elif not same_pixels:
-            # A flat PNG export is a copy. It leaves the active tab, file and history
-            # in place, even while the artist is refining the selection in PhotoCraft.
-            path = self.bridge._file("preview")
-            try:
-                client.call("app.save", path=path)
-                full = self.bridge._read(path).convert("RGBA")
-            finally:
-                self.bridge._forget(path)
+            full = self._read_flat(index, doc)
         if same_pixels:
             source = self.source
         else:
@@ -157,6 +219,150 @@ class Selection:
         self.matte_key, self.matte = key, mask
         self.key, self.source, self.preview = key, source, preview
         return preview
+
+    def _read_flat(self, index, doc):
+        """The active document's flat picture. A PNG save of a layered document flattens it and PhotoCraft shows a
+        notice over the artist's work each time, so a layered one is saved through a merged copy; only a single
+        layer document is saved directly (a flat PNG export leaves its tab, file and history in place)."""
+        client, target = self.bridge.client, (index, doc.get("path"), doc.get("name"))
+        path = self.bridge._file("preview")
+        try:
+            if target in self._warned or len(self.bridge._layer_rows()) != 1:
+                self._save_merged_copy(index, doc, path)
+                return self.bridge._read(path).convert("RGBA")
+            reply = client.call("app.save", path=path)
+            # At most one notice for an unusual single-layer document. A warning for another tab, one the artist
+            # went to just before the save, says nothing about this one.
+            if isinstance(reply, dict) and reply.get("warnings") and self._tabs()[0] == index:
+                self._warned.add(target)
+            return self.bridge._read(path).convert("RGBA")
+        finally:
+            self.bridge._forget(path)
+
+    def _tabs(self):
+        """(the tab in front, {tab index: its row in the session}) for every open tab."""
+        session = self.bridge.session()
+        return session.get("active"), {row.get("index"): row for row in session.get("documents") or []}
+
+    def _sample(self, size, points):
+        """The composite pixels of the tab in front at ``points`` (fractions of ``size``), each (r, g, b, a) from 0
+        to 1. None when this PhotoCraft cannot be asked for them: the check they are for is then left out."""
+        sample = []
+        for x, y in points:
+            try:
+                pixel = self.bridge.client.run("document.pixel", x=int(size[0] * x), y=int(size[1] * y))
+            except ControlError as error:
+                if "unknown command" in str(error):
+                    return None
+                raise
+            if (
+                not isinstance(pixel, (list, tuple))
+                or len(pixel) != 4
+                or not all(type(v) in (int, float) for v in pixel)
+            ):
+                return None
+            sample.append(tuple(float(v) for v in pixel))
+        return sample
+
+    def _save_merged_copy(self, index, doc, path):
+        """Save a merged copy of the artist's document ``index`` to ``path`` and close the copy again.
+
+        PhotoCraft copies and saves whichever tab is in front and cannot be told which document to copy, so the
+        tab in front is checked around each step, and the copy is checked to be this document's: by its size, and
+        when another open tab has that size by its pixels, read from the document before the copy and from the
+        copy before it is saved. The copy is the only tab this opens, saves or closes. An artist who goes to
+        another tab meanwhile stays there and the read ends as stale, so a picture that may be another document's
+        is never kept for this one. Two cases are put back on this document, both a click onto another tab in
+        the instant before the copy is made: onto a tab of this document's size (differing pixels do not prove
+        such a click, the document may have changed instead), and onto one of several tabs that share another
+        size (which of them cannot be known). Showing the artist a tab they did not choose would be worse than a
+        lost click. What is left: two documents of one size that show the same at every sampled point are not
+        told apart, and a document in ``_unsampled`` or a PhotoCraft without document.pixel is told by size only."""
+        client = self.bridge.client
+        size = (doc.get("width"), doc.get("height"))
+        target = (index, doc.get("path"), doc.get("name"))
+
+        def in_front():
+            front, tabs = self._tabs()
+            mine = tabs.get(index) or {}
+            if front != index or mine.get("name") != doc.get("name") or tab_size(mine) != size:
+                raise ValueError(STALE)
+            return tabs, mine
+
+        before, mine = in_front()
+        points, probe = PROBE_POINTS, None
+        sampled = bool(rivals(before, size, index))
+        if sampled and target not in self._unsampled:
+            probe = self._sample(size, points)
+            if probe is not None and plain(probe):
+                more = self._sample(size, PROBE_MORE)
+                points, probe = points + PROBE_MORE, None if more is None else probe + more
+            before, mine = in_front()  # still in front after those reads, right before the copy
+        leftovers = len(copies(before))
+        home = mine  # the tab to show again once the copy is closed
+        try:
+            client.run("image.duplicate", name=COPY_NAME, mergedOnly=True)
+            front, tabs = self._tabs()
+            copy = newest_copy(tabs, leftovers)
+            if copy is None or front == index:
+                raise RuntimeError(NO_COPY)  # no copy, or one that did not come to the front
+            if front != copy:
+                raise ValueError(STALE)  # the artist chose another tab right after
+            made = tab_size(tabs[copy])
+            others = rivals(tabs, made, index, copy)
+            if made != size or (others and not sampled):
+                # Another document's copy: of another size, or of a tab of this size that was not there a moment
+                # ago. The artist went to that tab just before the copy was made; with one such tab it is the
+                # one they chose, so it is the tab to show again.
+                home = others[0] if len(others) == 1 else mine
+                raise ValueError(STALE)
+            if others and probe is not None:
+                theirs = self._sample(size, points)
+                if self._tabs()[0] != copy:
+                    raise ValueError(STALE)  # the artist left during those reads: they say nothing about the copy
+                if theirs is not None and not same_pixels(probe, theirs):
+                    self._doubt(target, doc.get("revision"))
+                    raise ValueError(STALE)  # not this document as it was a moment ago: nothing of it is saved
+                self._doubted = None
+            client.call("app.save", path=path)
+            if self._tabs()[0] != copy:
+                raise ValueError(STALE)  # another tab came to the front while it was saved
+        finally:
+            self._close_copy(leftovers, home)
+
+    def _doubt(self, target, revision):
+        """Note a copy whose pixels were not the document's. Once is a click onto another tab or a change to the
+        document; PROBE_DOUBTS times in a row for the same unchanged document is a document whose copy never
+        matches it, which would stop every read: that document is no longer sampled."""
+        same, count = self._doubted or (None, 0)
+        count = count + 1 if same == (target, revision) else 1
+        self._doubted = ((target, revision), count)
+        if count >= PROBE_DOUBTS:
+            self._unsampled.add(target)
+
+    def _close_copy(self, leftovers, home):
+        """Close the merged copy if it is open and, when closing it is what moved PhotoCraft, show ``home`` (a
+        tab's row) again. PhotoCraft closes a tab by its position only, so the copy is found by its name right
+        before each close, and once more if a tab the artist closed meanwhile moved it. A tab that cannot be told
+        apart is left alone. Never raises: the read's own error is the one to report."""
+        try:
+            front, tabs = self._tabs()
+            copy, was_front = newest_copy(tabs, leftovers), False
+            for _ in range(2):
+                if copy is None:
+                    break
+                was_front = was_front or front == copy
+                self.bridge._close(copy)
+                front, tabs = self._tabs()
+                copy = newest_copy(tabs, leftovers)
+            if not was_front:
+                return  # a tab the artist chose is in front: nothing moves
+            same = [tab for tab, row in tabs.items() if all(row.get(k) == home.get(k) for k in TAB_IDENTITY)]
+            target = home.get("index") if home.get("index") in same else same[0] if len(same) == 1 else None
+            if target is not None and front != target:
+                self.bridge.client.run("document.activate", document=target)
+        except ControlError:
+            pass
 
     def validate(self, params):
         action = params.get("action")

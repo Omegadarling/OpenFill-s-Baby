@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The browser view's Generate mode, the context line without its checkbox-like square, and a Select
+preview that waits while the artist works elsewhere.
+
+The page is plain JavaScript: slices of its script run under Node with small stand-ins for the page.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "photocraft"), str(ROOT / "gimp-openfill")]
+
+from openfill_photocraft import tips  # noqa: E402
+
+PAGE = ROOT / "photocraft" / "openfill_photocraft" / "static" / "index.html"
+STALE = "The document or selection changed. Use the updated preview and try again."
+
+# Stand-ins for the page: every element exists, lists what is appended, and forgets it when its HTML is cleared.
+PRELUDE = r"""
+const assert=require('assert');
+class El{constructor(id){this.id=id;this.hidden=false;this.disabled=false;this.dataset={};this.style={};this.children=[];
+  this.attrs={};this.on={};this.textContent="";this.title="";this.value="";this._html="";this.placeholder="";this.src=""}
+  get innerHTML(){return this._html} set innerHTML(v){this._html=v;this.children=[]}
+  appendChild(c){this.children.push(c);return c} prepend(c){this.children.unshift(c)}
+  querySelector(){return new El()} querySelectorAll(){return []} closest(){return this.parent||(this.parent=new El())}
+  setAttribute(k,v){this.attrs[k]=v} addEventListener(type,fn){this.on[type]=fn}}
+class Option extends El{constructor(t,v){super();this.textContent=t;this.value=v}}
+const els={}, $=id=>els[id]||(els[id]=new El(id));
+let focused=false;
+const panels={}, document={querySelector:s=>panels[s]||(panels[s]=new El(s)),createElement:t=>new El(t),
+  documentElement:new El('html'),hasFocus:()=>focused,hidden:false};
+const window=new El('window');
+"""
+
+
+class GenerateBrowserTests(unittest.TestCase):
+    def setUp(self):
+        self.html = PAGE.read_text(encoding="utf-8")
+        self.script = re.search(r"<script>(.*?)</script>", self.html, re.DOTALL).group(1)
+
+    def part(self, start, end):
+        return self.script[self.script.index(start) : self.script.index(end)]
+
+    def run_node(self, code):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node is required for JavaScript behavior checks")
+        wrapped = PRELUDE + code + "\n"
+        run = subprocess.run([node, "-e", wrapped], check=False, text=True, encoding="utf-8", capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    # The page text
+
+    def test_both_panels_say_the_same_while_the_preview_waits_for_the_artist(self):
+        try:
+            from openfill_photocraft.select_view import AWAY
+        except ImportError:  # the native panel needs Tk; the page does not
+            self.skipTest("Tk is unavailable")
+
+        self.assertIn("const AWAY=" + json.dumps(AWAY) + ";", self.script)
+
+    def test_generate_is_the_first_mode_and_the_page_still_opens_on_edit(self):
+        modes = re.findall(r'data-mode="([^"]+)"', self.html.split("<script>")[0])
+        self.assertEqual(modes, ["generate", "select", "fill", "remove"])
+        self.assertIn('<button data-mode="generate" data-tip="mode.generate">Generate</button>', self.html)
+        self.assertIn('<button data-mode="fill" class="on" data-tip="mode.fill">Edit</button>', self.html)
+        self.assertIn('setMode("fill");', self.script)
+
+    def test_every_tip_key_is_known(self):
+        allowed = set(tips.CONTROLS) | {"mode.generate", "go.generate"}
+        keys = set(re.findall(r'data-tip="([^"]+)"', self.html))
+        self.assertIn("mode.generate", keys)
+        self.assertEqual(keys - allowed, set())
+
+    def test_go_labels_and_placeholders_know_generate(self):
+        self.assertIn('generate:"Generate"', self.part("const GO=", "const PH="))
+        self.assertIn('generate:"Describe the picture you want."', self.part("const PH=", "const NO_SEL"))
+        self.assertIn('await post("/api/"+kind, body)', self.script)
+
+    # The page's behaviour under Node
+
+    def test_generate_is_a_mode_of_its_own_on_both_engines(self):
+        code = (
+            self.part("const GO=", "const NO_SEL")
+            + r"""
+let mode="fill", note=null, inventoryReady=true, models=[1], advice={}, quickRemove="x", remoteFibo=true, doc=null;
+const lit={};
+const segPick=(box,btn)=>{lit[box.id]=btn&&btn.selector};
+$("modes").querySelector=s=>({selector:s});$("edit-tools").querySelector=s=>({selector:s});
+function tick(){return Promise.resolve()} function loadModels(){} function tipSelects(){} function fillSelect(){}
+function context(){} function presets(){} function selectPreview(){}
+"""
+            + self.part("function setMode(m)", "const sections = new Map")
+            + r"""
+function shown(){
+  assert.equal(mode,"generate"); assert.equal(lit.modes,'[data-mode="generate"]');
+  for(const id of ["edit-tools","select-box","remove-scene-row","remove-text","remove-cast-row","expand-box","advanced","target-row"])
+    assert.equal($(id).hidden,true,id);
+  assert.equal($("prompt").hidden,false); assert.equal($("model-options").hidden,false);
+  for(const id of ["references","generation"])   // nothing of the document, no edit settings: as the native panel
+    assert.equal(document.querySelector(`[data-panel="${id}"]`).hidden,true,id);
+  assert.equal($("prompt").placeholder,PH.generate); assert.equal($("go").textContent,"Generate");
+  assert.equal($("model").attrs["aria-label"],"Model");
+}
+setMode("generate"); shown();
+assert.equal($("create-box").hidden,false);              // no image open: the size row shows
+setMode(mode); shown();                                   // what tick() does when the engine kind changes
+remoteFibo=false; setMode(mode); shown();                 // and on the managed engine
+doc={name:"cat.png",width:20,height:10}; sizeRow();       // an image opened: a new layer, so no size
+assert.equal($("create-box").hidden,true);
+doc=null; sizeRow(); assert.equal($("create-box").hidden,false);
+setMode("select"); assert.equal($("create-box").hidden,true);
+assert.equal(document.querySelector('[data-panel="references"]').hidden,true);
+setMode("fill"); assert.equal(document.querySelector('[data-panel="references"]').hidden,false);
+remoteFibo=true; setMode("txt2img"); assert.equal(mode,"fill"); // Create still folds into Edit there
+setMode("txt2img"); remoteFibo=false; setMode("txt2img"); assert.equal($("create-box").hidden,false); assert.equal($("target-row").hidden,false);
+"""
+        )
+        self.run_node(code)
+
+    def test_go_needs_a_description_and_posts_the_generate_job(self):
+        code = (
+            r"""
+let mode="generate", busy=false, sel=null, variations=2, size=[1216,832], backendSource="src-1", remoteFibo=false, lastSeq=0;
+const TEXTURE_REMOVAL="photocraft-texture";
+const said=[], posted=[];
+const say=(t,k)=>{if(t)said.push([t,k])};
+const post=(path,body)=>{posted.push([path,body]);return Promise.resolve({})};
+function submitSelection(){throw new Error("not in Generate")}
+"""
+            + self.part("const generationDirty", '$("cancel").onclick')
+            + r"""
+$("model").value="flux3-klein";
+$("prompt").value="   ";
+$("go").onclick();
+assert.deepEqual(said,[["Describe the picture first.","bad"]]); assert.deepEqual(posted,[]);
+$("prompt").value=" a red fox in snow ";
+$("go").onclick();
+const body={prompt:"a red fox in snow",negative:"",width:1216,height:832,variations:2,seed:-1,model:"flux3-klein",engineSource:"src-1"};  // no edit settings
+assert.deepStrictEqual(posted,[["/api/generate",body]]);
+sel=[1,2,30,40]; posted.length=0; $("go").onclick();          // a selection changes nothing in the body
+assert.deepStrictEqual(posted,[["/api/generate",body]]);
+"""
+        )
+        self.run_node(code)
+
+    def test_generate_lists_only_text_to_image_models_and_keeps_its_own_pick(self):
+        code = (
+            r"""
+let mode="generate", remoteFibo=false, autoEdit=true, editAuto=true, activeId="qwen", removal="", busy=false, comfy=true;
+let generateId="", generateDefault="";
+const AUTO_EDIT="openfill-auto-edit", H3_IMAGE_ID="remote-minimax-h3-image";
+const ready={installed:true,runnable:true};
+let models=[
+  {id:"fill-a",name:"Fill A",capabilities:["fill"],...ready},
+  {id:"klein",name:"Klein",capabilities:["fill","txt2img"],...ready},
+  {id:"qwen",name:"Qwen",capabilities:["edit","txt2img"],...ready},
+  {id:"lama",name:"LaMa",capabilities:["remove"],...ready},
+  {id:"absent",name:"Absent",capabilities:["txt2img"],installed:false,runnable:true},
+  {id:"hidden",name:"Hidden",capabilities:["txt2img"],visible:false,...ready}];
+function removalChoices(){return []} function showRemovalGuide(){} function autoWaiting(){return false}
+function drawReferences(){} function selectButtons(){}
+"""
+            + self.part("function usable()", "function removalChoices")
+            + self.part("function fillSelect()", "function setupCard")
+            + r"""
+const offered=()=>$("model").children.filter(o=>o.value&&o.value!=="__manage").map(o=>o.value);
+fillSelect();
+assert.deepEqual(offered(),["klein","qwen"]);              // no Automatic, no removal model, nothing missing or hidden
+assert.equal($("model").value,"klein");                     // the first one: the Edit model is not Generate's pick
+assert.equal($("go").disabled,false);
+generateDefault="qwen"; fillSelect(); assert.equal($("model").value,"qwen");
+generateId="klein"; fillSelect(); assert.equal($("model").value,"klein");     // the artist's pick wins
+generateId="gone"; fillSelect(); assert.equal($("model").value,"qwen");       // not offered any more: the default
+generateDefault="gone"; fillSelect(); assert.equal($("model").value,"klein"); // neither offered: the first
+models=models.filter(r=>r.id==="hidden"||!(r.capabilities||[]).includes("txt2img")); fillSelect();
+assert.deepEqual(offered(),[]); assert.equal($("go").disabled,true);
+assert.equal($("model").children[0].textContent,"No visible models");   // one can generate, but it is hidden
+models=models.filter(r=>r.id!=="hidden"); fillSelect();                 // Edit and Remove models only
+assert.equal($("model").children[0].textContent,"No models installed"); // none of them makes a picture from text
+models.push({id:"kf",name:"KF",capabilities:["txt2img"],missing_models:["x.safetensors"],...ready},
+  {id:"kn",name:"KN",capabilities:["txt2img"],missing_nodes:["SomeNode"],...ready}); fillSelect();
+assert.deepEqual(offered(),[]);
+assert.equal($("model").children[0].textContent,"No models installed"); // installed, but a file or a node is missing
+models=models.filter(r=>r.id!=="kf"&&r.id!=="kn");
+mode="fill"; models.push({id:"klein",name:"Klein",capabilities:["fill","txt2img"],...ready}); fillSelect();
+assert.equal(offered()[0],AUTO_EDIT);                       // Edit keeps its Automatic
+"""
+        )
+        self.run_node(code)
+
+    def test_the_setup_card_in_generate_is_about_text_to_image_models(self):
+        code = (
+            r"""
+let mode="generate", models=[], TIPS={controls:{}}, generateNone=null, remoteFibo=false;
+const TEXTURE_REMOVAL="photocraft-texture", H3_IMAGE_ID="h3";
+const svg=()=>"", short=n=>n, C={warn:"#fa0",accent:"#08f"}; function applyTips(){} function openSection(){}
+"""
+            + self.part("const esc=", "const short=")
+            + self.part("function usable()", "function removalChoices")
+            + self.part("function setupCard(s)", "function fmt(s)")
+            + r"""
+const s={comfyReady:true,remoteFibo:false}, card=$("setup"), ready={installed:true,runnable:true};
+models=[{id:"a",capabilities:["fill","edit"],...ready},{id:"l",capabilities:["remove"],...ready}];
+generateNone=["No model for Generate","None <b>here</b>"];       // the words that came with the model list
+setupCard(s);
+assert.equal(card.hidden,false); assert.ok(card.innerHTML.includes("No model for Generate"));
+assert.ok(card.innerHTML.includes("None &lt;b&gt;here&lt;/b&gt;"));  // shown as text
+generateNone=null; TIPS.generateNone=["From the tips","Tips words"]; setupCard(s);
+assert.ok(card.innerHTML.includes("Tips words"));                  // an older answer without them: the tips' words
+models.push({id:"k",capabilities:["txt2img"],missing_models:["x.safetensors"],...ready}); setupCard(s);
+assert.equal(card.hidden,false);                                   // a model with a file missing cannot generate
+models.push({id:"n",capabilities:["txt2img"],missing_nodes:["SomeNode"],...ready}); setupCard(s);
+assert.equal(card.hidden,false);
+models.push({id:"cat",capabilities:["txt2img"],installed:false,runnable:true},
+  {id:"old",capabilities:["txt2img"],installed:true,runnable:false}); setupCard(s);
+assert.equal(card.hidden,false);                                   // nor one that is not installed, or cannot run here
+models.push({id:"h",capabilities:["txt2img"],visible:false,...ready}); setupCard(s);
+assert.equal(card.hidden,true);                                    // a hidden one can: the menu says so instead
+mode="fill"; setupCard(s); assert.equal(card.hidden,true);         // Edit has its model
+models=models.filter(r=>!(r.capabilities||[]).includes("fill")); setupCard(s);
+assert.equal(card.hidden,false); assert.ok(card.innerHTML.includes("No models installed"));
+assert.ok(card.innerHTML.includes("LaMa and DreamShaper 8"));      // Edit's card is the one it had
+mode="generate"; setupCard(s); assert.equal(card.hidden,true);
+mode="fill"; setupCard(s); assert.equal(card.hidden,false);
+mode="select"; setupCard(s); assert.equal(card.hidden,true);       // Select needs no engine model
+"""
+        )
+        self.run_node(code)
+
+    def test_the_setup_cards_words_are_taken_from_the_model_lists_answer(self):
+        from openfill_photocraft import generate
+
+        words = json.dumps(
+            {"title": generate.NO_MODELS_TITLE, "managed": generate.NO_MODELS, "server": generate.NO_MODELS_SERVER}
+        )
+        code = (
+            r"""
+let mode="generate", backendSource="src-1", inventoryReady=false, models=[], removalScenes=[], autoEdit=false;
+let generateDefault="", generateNone=null, modelTips={}, generateTips={}, remoteFibo=true, answer=null;
+const WORDS="""
+            + words
+            + r""", layout={collapsed:["models"]};
+let TIPS={controls:{},generateNone:[WORDS.title,WORDS.managed]};
+const TEXTURE_REMOVAL="photocraft-texture", H3_IMAGE_ID="h3", C={warn:"#fa0",accent:"#08f"};
+const get=async()=>answer, svg=()=>"", short=n=>n;
+function fillSelect(){} function tipSelects(){} function applyTips(){} function openSection(){}
+"""
+            + self.part("const esc=", "const short=")
+            + self.part("function usable()", "function removalChoices")
+            + self.part("async function loadModels()", "const inst=models.filter(r=>r.installed)")
+            + "}\n"
+            + self.part("function setupCard(s)", "function fmt(s)")
+            + r"""
+const s={comfyReady:true,remoteFibo:true}, card=$("setup");
+const rows=[{id:"a",capabilities:["fill","edit"],installed:true,runnable:true}];
+const own=text=>esc(text.split(". ").slice(1).join(". "));   // what only that kind of engine's card says
+assert.ok(own(WORDS.server).length>10&&own(WORDS.managed).length>10&&own(WORDS.server)!==own(WORDS.managed));
+(async()=>{
+  answer={source:"src-1",rows,generateNone:[WORDS.title,WORDS.server]};
+  await loadModels(); setupCard(s);
+  assert.equal(card.hidden,false); assert.ok(card.innerHTML.includes(esc(WORDS.server)));
+  answer={source:"another",rows,generateNone:[WORDS.title,"Another engine's words"]};
+  await loadModels(); setupCard(s);
+  assert.ok(card.innerHTML.includes(esc(WORDS.server)));       // an answer for another engine is not taken
+  answer={source:"src-1",rows};                               // an answer without the words: the tips' own
+  await loadModels(); setupCard(s);
+  assert.ok(card.innerHTML.includes(esc(WORDS.managed))); assert.ok(!card.innerHTML.includes(own(WORDS.server)));
+})().catch(error=>{console.error(error);process.exit(1)});
+"""
+        )
+        self.run_node(code)
+
+    def test_in_generate_the_menu_and_variations_show_generates_tips(self):
+        code = (
+            r"""
+let mode="generate", removalScenes=[];
+let TIPS={controls:{model:"MODEL",method:"METHOD",variations:"VARS","variations.generate":"VARS-GEN",
+  "go.generate":"GO-GEN","go.fill":"GO-FILL","go.remove":"GO-REMOVE","remove.kind":"KIND"},manage:"MANAGE"};
+let modelTips={m:"EDIT ADVICE"}, generateTips={m:"GENERATE ADVICE"};
+const options=[{value:"m",title:""},{value:"__manage",title:""}];
+$("model").options=options; $("model").value="m";
+$("remove-scene").options=[]; $("remove-scene").selectedOptions=[];
+for(const id of ["s-fibo_edit_mode","s-fibo_context_mode"])$(id).selectedOptions=[];
+"""
+            + self.part("function tipSelects()", 'get("/api/tips")')
+            + r"""
+const vars=document.querySelector('[data-tip="variations"]');
+function shows(model,variations,go){
+  assert.equal(options[0].title,model); assert.equal(options[1].title,"MANAGE");
+  assert.equal($("model").title,"MODEL\n\n"+model); assert.equal(vars.title,variations); assert.equal($("go").title,go)}
+tipSelects(); shows("GENERATE ADVICE","VARS-GEN","GO-GEN");
+mode="fill"; tipSelects(); shows("EDIT ADVICE","VARS","GO-FILL");
+mode="generate"; tipSelects(); shows("GENERATE ADVICE","VARS-GEN","GO-GEN");
+generateTips={}; tipSelects(); assert.equal(options[0].title,"");   // a model without a Generate tip shows none, not Edit's
+mode="remove"; tipSelects(); assert.equal($("model").title,"METHOD\n\nEDIT ADVICE"); assert.equal(vars.title,"VARS");
+"""
+        )
+        self.run_node(code)
+
+    def test_context_line_texts_and_no_neutral_icon(self):
+        code = (
+            self.part("const ICON=", "const GO=")
+            + r"""
+const NO_SEL="n", REMOVE_SELECTION="r";
+let pc={connected:true}, mode="generate", doc=null, sel=null, target="image", note=null;
+"""
+            + self.part("function baseContext()", "// LaMa and MAT")
+            + r"""
+assert.deepEqual(baseContext()[0],"Makes a new image");
+doc={name:"cat.png",width:2000,height:1500};
+assert.equal(baseContext()[0],"cat.png · new layer, 2000 × 1500 px");
+sel=[10,20,300,200];
+assert.equal(baseContext()[0],"cat.png · new layer in the selection (300 × 200 px)");
+context();
+assert.equal($("ctx-icon").innerHTML,""); assert.equal($("ctx-icon").hidden,true);
+assert.equal($("ctx-text").textContent,"cat.png · new layer in the selection (300 × 200 px)");
+for(const m of ["select","fill","remove","txt2img","expand"]){mode=m;context();assert.equal($("ctx-icon").hidden,true,m);assert.equal($("ctx-icon").innerHTML,"",m)}
+note={text:"Something failed.",kind:"bad",base:baseContext()[0]}; context();
+assert.equal($("ctx-icon").hidden,false); assert.ok($("ctx-icon").innerHTML.startsWith("<svg"));
+assert.equal($("ctx-text").textContent,"Something failed.");
+note=null; pc={connected:false}; context();
+assert.equal($("ctx-icon").hidden,false); assert.ok($("ctx-icon").innerHTML.includes("circle"));   // info stays
+"""
+        )
+        self.run_node(code)
+
+    def test_select_preview_waits_while_the_artist_is_away(self):
+        code = (
+            r"""
+let layout={collapsed:[]}, pc={}, sel=null, pendingVariations=false, busy=false, mode="select";
+let selectKey="", fetchingKey="", retryPreview=0;
+const said=[], posted=[]; let fail=null;
+const say=(t,k)=>said.push(t);
+const post=(path,body)=>{posted.push(body.key);if(fail){const e=fail;fail=null;return Promise.reject(e)}return Promise.resolve({image:"AAAA",key:body.key,maskShown:false})};
+class Image{decode(){return Promise.resolve()}}
+function endSelectionDrag(){} function selectButtons(){}
+$("select-image").hidden=true;
+"""
+            + self.part("let selectDocument=", "// The two options both panels share")
+            + r"""
+const html=document.documentElement, img=$("select-image"), STALE_TEXT=STALE_JSON;
+(async()=>{
+  assert.equal(STALE,STALE_TEXT);
+  const hint=$("select-placeholder"), settle=()=>new Promise(done=>setTimeout(done,0));
+  pc={documentKey:"k1",document:{name:"a.png",width:10,height:10}};
+  await selectPreview(); await selectPreview();
+  assert.deepEqual(posted,[]);                                        // away: not even the first picture is read
+  assert.equal(hint.hidden,false); assert.equal(hint.textContent,AWAY);
+  html.on.mouseenter(); await settle();                               // at the page: read at once, not at the next tick
+  assert.deepEqual(posted,["k1"]); assert.equal(img.hidden,false); assert.equal(selectKey,"k1");
+  html.on.mouseleave();
+  pc={...pc,documentKey:"k2"};                                        // a layer deleted in PhotoCraft
+  await selectPreview(); await selectPreview();
+  assert.deepEqual(posted,["k1"]);                                    // nothing is read while away
+  assert.equal(img.hidden,false); assert.equal(selectKey,"");         // the old picture stays, clicks on it are refused
+  html.on.mouseenter(); await settle();                               // back at the page
+  assert.deepEqual(posted,["k1","k2"]); assert.equal(selectKey,"k2");
+  window.on.blur(); pc={...pc,documentKey:"k3"};                      // PhotoCraft brought over the page with the keyboard:
+  await selectPreview(); assert.equal(posted.length,2);               // away, although no mouseleave came
+  html.on.mousemove(); html.on.mouseleave(); await selectPreview(); assert.equal(posted.length,2);
+  focused=true; await selectPreview(); assert.deepEqual(posted.slice(-1),["k3"]);   // focus counts too
+  pc={...pc,documentKey:"k4"}; fail=new Error(STALE_TEXT); await selectPreview();
+  assert.deepEqual(said,[]);                                          // a stale read is not shown
+  const wait=retryPreview-Date.now(); assert.ok(wait>0&&wait<=700);   // and is read again soon, not on every tick
+  const sent=posted.length; await selectPreview(); assert.equal(posted.length,sent);
+  retryPreview=0;
+  pc={...pc,documentKey:"k5"}; fail=new Error("PhotoCraft is not answering."); await selectPreview();
+  assert.deepEqual(said,["PhotoCraft is not answering."]); assert.ok(retryPreview>Date.now());
+  retryPreview=0; focused=false;
+  pc={documentKey:"k6",document:{name:"b.png",width:10,height:10}};  // another document, the artist still in PhotoCraft
+  const before=posted.length; await selectPreview();
+  assert.equal(posted.length,before); assert.equal(img.hidden,true); assert.equal(hint.textContent,AWAY);
+  focused=true; await selectPreview(); assert.deepEqual(posted.slice(-1),["k6"]); assert.equal(selectKey,"k6");
+  focused=false;
+  pc={...pc,documentKey:"k7"}; await selectPreview(true);             // the overlay asked for: read
+  assert.deepEqual(posted.slice(-1),["k7"]);
+})().catch(e=>{console.error(e);process.exit(1)});
+""".replace("STALE_JSON", json.dumps(STALE))
+        )
+        self.run_node(code)
+
+
+if __name__ == "__main__":
+    unittest.main()

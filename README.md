@@ -25,6 +25,7 @@
 
 ## What this fork adds
 
+- **Generate from a description.** The **Generate** mode makes a picture from a prompt alone with the models on your ComfyUI server (FLUX 3 Image Klein, Qwen Image 2.1, MiniMax H3 Image, FIBO 2.0, MOSS Image) or the managed engine's SD 1.5 and SDXL models. It becomes a new layer the size of the canvas, a layer masked by your selection, or a new image when none is open. [Generate](photocraft/README.md#generate-a-picture).
 - **Select by click, box, or description.** WeVisOne-VL finds an object's outline. Replace, add to, or subtract from the selection, then refine it with PhotoCraft's own tools. **Show selection overlay** refreshes the mask in the preview. Drag the **Grow selection** slider or type an exact **1–500 px** amount; each Grow is one Undo step and works without ComfyUI. With **With its attached parts**, a selection also takes what the object holds or is attached to (a wheel, skis, a leash, a kite's string). [Selection setup](photocraft/README.md#select-an-object).
 - **Remove without a prompt.** Select the object and a small background margin; with **With its shadow and reflection**, OpenFill finds the object's own shadow and reflection and removes them too. Under **Kind of removal → Automatic**, OpenFill makes two repairs with the methods rated best for a selection of that size (RORem, FLUX 3 Image Klein, Qwen Lightning, LaMa), adds Local's repair on plain surroundings, and runs with the settings those ratings were made with. Without those methods it prefers **MiniMax H3 Image**, or reads the surrounding colors, edges and texture and suggests an available method. Choose a scene or override **Method** yourself. Local background repair works offline; compatible servers can also offer LaMa, RORem, Qwen Lightning and FIBO Dev. Choose **1–5 variations** and compare the repairs on the canvas. [Removal guide](photocraft/README.md#remove-an-object).
 - **Edit** with MiniMax H3 Image, MOSS AnyPaint, full Qwen Image 2.1 BF16, four-step Qwen Image 2.1 Lightning v2 RL, and compatible FIBO 2.0 Edit Turbo and Dev NVFP4 checkpoints on an existing ComfyUI server. MiniMax H3 Image and MOSS AnyPaint also appear as methods in **Remove** when their models are available. **Automatic** in Edit's Model menu makes two or three edits with the models that rated best together for that kind of edit, so you keep the better one without knowing which model suits it. [Automatic Edit](photocraft/README.md#automatic-edit).
@@ -34,7 +35,7 @@
 - **FIBO 2.0 context controls** give the model either the full image or an adjustable crop around the selection. The selection still controls where the edit appears. Optional boundary color matching helps blend it into the original.
 - **One rearrangeable panel.** Expand or collapse sections for editing, references, models, engine settings, and generation. Drag the section grips to reorder them. OpenFill remembers your layout and which models you show in the dropdown. Generation changes apply to the next accepted job and are saved for later.
 - **Compare more variations.** Click **Generate** again in Image Edit or Fill on the same document to add to the choices already shown. **Keep**, **Keep all**, and **Discard** sit below the thumbnails.
-- **Find and remember your engines.** **Find servers** discovers running ComfyUI servers; **Add server** saves an HTTP(S) address or trusted SSH alias. All three tools share one engine by default. Enable **Multi-engine** to give Select, Edit and Remove their own servers. [Engine setup](photocraft/README.md#find-or-add-a-comfyui-server).
+- **Find and remember your engines.** **Find servers** discovers running ComfyUI servers; **Add server** saves an HTTP(S) address or trusted SSH alias. All three tools share one engine by default. Enable **Multi-engine** to give Select, Edit and Remove their own servers; Generate uses Edit's. [Engine setup](photocraft/README.md#find-or-add-a-comfyui-server).
 
 ## Edit with references and choose where it runs
 
@@ -47,7 +48,7 @@
 <tr><td>The document is image 1; attachments follow in order. This example replays a saved Qwen Lightning edit using <a href="https://huggingface.co/lightx2v/Qwen-Image-2.1-Lightning-v2-RL#multi-reference-generation-1">LightX2V demo inputs</a>.</td><td>Example server names and assignments. Models and GPU work stay on the server selected for the tool.</td></tr>
 </table>
 
-Both the native panel beside PhotoCraft and the browser view provide Select, Edit, Remove, references, model visibility, engine routing and generation settings. Collapse or reorder sections to suit your workspace.
+Both the native panel beside PhotoCraft and the browser view provide Generate, Select, Edit, Remove, references, model visibility, engine routing and generation settings. Collapse or reorder sections to suit your workspace.
 
 <details>
 <summary>Watch the reference-edit walkthrough</summary>
@@ -73,7 +74,7 @@ Edits and removal results go on new layers, with Keep, Discard and Undo availabl
 
 ## Where generation runs
 
-The managed engine runs ComfyUI locally for Fill, Remove, Expand, and Create. **Select** and the newer **Edit** and **Remove** models use a compatible ComfyUI server you run yourself, either on the PhotoCraft computer or another computer on your LAN. **Grow** and **Local background repair** run inside PhotoCraft without a GPU model.
+The managed engine runs ComfyUI locally for Fill, Remove, Expand, Create and Generate (with its SD 1.5 and SDXL models). **Select** and the newer **Edit**, **Remove** and **Generate** models use a compatible ComfyUI server you run yourself, either on the PhotoCraft computer or another computer on your LAN. **Grow** and **Local background repair** run inside PhotoCraft without a GPU model.
 
 Start ComfyUI on the server, then open **Engine → Find servers** in PhotoCraft. Choose a result, give it a name, and select it under **Shared engine**. Use **Add server** for a custom address or a trusted SSH alias such as `ssh://studio:8188`. Both panels remember your servers. Models for remote jobs stay on the selected server. [Find or add a ComfyUI server](photocraft/README.md#find-or-add-a-comfyui-server)
 

@@ -31,11 +31,12 @@ MANAGED = "managed"
 def mode_for(tool, removing=False):
     if removing or tool == "remove":
         return "remove"
-    if tool in ("fill", "expand", "txt2img", "edit"):
+    # Generate makes its picture with the Edit route's engine: the same models, asked without a picture.
+    if tool in ("fill", "expand", "txt2img", "generate", "edit"):
         return "edit"
     if tool == "select":
         return tool
-    raise ValueError("Choose Select, Edit or Remove.")
+    raise ValueError("Choose Generate, Select, Edit or Remove.")
 
 
 def write_json(path, value):
