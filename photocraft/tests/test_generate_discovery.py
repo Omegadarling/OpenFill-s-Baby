@@ -12,7 +12,7 @@ sys.path[:0] = [str(ROOT / "photocraft"), str(ROOT / "gimp-openfill")]
 from openfill_photocraft import generate  # noqa: E402
 
 from openfill import catalog, remote_models  # noqa: E402
-from openfill.backend import MOSS_IMAGE_TEMPLATE  # noqa: E402
+from openfill.backend import IDEOGRAM46_TEMPLATE, MOSS_IMAGE_TEMPLATE  # noqa: E402
 from openfill.remote_sdxl import VerifiedSDXL, discover_sdxl  # noqa: E402
 
 SAMPLERS = ["euler", "er_sde", "dpmpp_2m"]
@@ -37,6 +37,8 @@ def engine(**overrides):
                 "MOSS-Image\\moss_image_sft_bf16.safetensors",
                 "FLUX-3-Image-Klein\\flux3-image-klein-nvfp4.safetensors",
                 "OpenFill-Removal\\RORem-unet.safetensors",
+                "ideogram_4.6_int8_convrot.safetensors",
+                "Ideogram\\ideogram_4.6_bf16.safetensors",
             ],
         ),
         "CLIPLoader": node(
@@ -48,8 +50,10 @@ def engine(**overrides):
                 "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                 "MOSS-Image\\qwen3.5_9b_bf16.safetensors",
                 "FLUX-3-Image-Klein\\qwen3vl_4b_bf16.safetensors",
+                "qwen3vl_8b_int8_convrot.safetensors",
+                "Qwen-Image-2.1\\qwen3vl_8b_bf16.safetensors",
             ],
-            type=["fibo2", "qwen_image", "minimax", "moss_image", "flux3"],
+            type=["fibo2", "qwen_image", "minimax", "moss_image", "flux3", "ideogram4"],
         ),
         "VAELoader": node(
             "VAELoader",
@@ -60,11 +64,15 @@ def engine(**overrides):
                 "MOSS-Image\\flux2-vae_small.safetensors",
                 "FLUX-3-Image-Klein\\flux2-vae.safetensors",
                 "OpenFill-Removal\\RORem-sdxl-vae.safetensors",
+                "flux2-vae.safetensors",
             ],
         ),
         "LoraLoaderModelOnly": node(
             "LoraLoaderModelOnly",
             lora_name=["MOSS-Image\\moss_anypaint_rank32.safetensors", "MOSS-Image\\kromoss_8-step_dmd2.safetensors"],
+        ),
+        "LoraLoader": node(
+            "LoraLoader", lora_name=["other.safetensors", "Ideogram\\" + remote_models.IDEOGRAM46_MAGIC_LORA]
         ),
         "DualCLIPLoader": node(
             "DualCLIPLoader",
@@ -99,6 +107,7 @@ def engine(**overrides):
         "ModelSamplingFlux",
         "InpaintModelConditioning",
         *remote_models.MOSS_ANYPAINT_NODES,
+        *remote_models.IDEOGRAM46_NODES,
     ):
         info[name] = node(name)
     info.update(overrides)
@@ -128,6 +137,10 @@ class WhatGenerateIsOfferedWithTests(unittest.TestCase):
                 remote_models.H3_IMAGE_ID,
                 remote_models.FLUX3_KLEIN_ID,
                 remote_models.MOSS_IMAGE_ID,
+                remote_models.IDEOGRAM46_INT8_ID,
+                remote_models.IDEOGRAM46_BF16_ID,
+                remote_models.IDEOGRAM46_INT8_MAGIC_ID,
+                remote_models.IDEOGRAM46_BF16_MAGIC_ID,
             },
         )
         for cannot in (remote_models.MOSS_ANYPAINT_ID, remote_models.LAMA_ID, remote_models.ROREM_ID):
@@ -224,6 +237,113 @@ class MossImageTests(unittest.TestCase):
         entries = found(client)
         self.assertIn(remote_models.MOSS_ANYPAINT_ID, entries)
         self.assertNotIn(remote_models.MOSS_IMAGE_ID, entries)
+
+
+INT8, BF16 = remote_models.IDEOGRAM46_INT8_ID, remote_models.IDEOGRAM46_BF16_ID
+INT8_MAGIC, BF16_MAGIC = remote_models.IDEOGRAM46_INT8_MAGIC_ID, remote_models.IDEOGRAM46_BF16_MAGIC_ID
+
+
+class IdeogramTests(unittest.TestCase):
+    def discover(self, **overrides):
+        client, _, _ = engine(**overrides)
+        return {entry.id: entry for entry in remote_models._discover_ideogram46(client, "Studio")}
+
+    def clips(self, *names):
+        _, _, node = engine()
+        return node("CLIPLoader", clip_name=list(names), type=["ideogram4"])
+
+    def test_each_model_file_is_an_entry_of_its_own_for_generate_only(self):
+        entries = self.discover()
+        self.assertEqual(list(entries), [INT8, BF16, INT8_MAGIC, BF16_MAGIC])  # the smaller one first
+        self.assertEqual(entries[INT8].name, "Ideogram 4.6 Dev INT8 · Studio")
+        self.assertEqual(entries[BF16].name, "Ideogram 4.6 Dev BF16 · Studio")
+        for entry in entries.values():
+            self.assertEqual(entry.capabilities, ("txt2img",))
+            self.assertEqual(
+                (entry.arch, entry.template, entry.family), ("ideogram46", IDEOGRAM46_TEMPLATE, "ideogram46")
+            )
+            self.assertEqual(catalog.model_spec_for(entry).vae, "flux2-vae.safetensors")
+        small, full = catalog.model_spec_for(entries[INT8]), catalog.model_spec_for(entries[BF16])
+        # Each with the text encoder of its own precision, in the server's own spelling.
+        self.assertEqual(
+            (small.unet, small.clip1), ("ideogram_4.6_int8_convrot.safetensors", "qwen3vl_8b_int8_convrot.safetensors")
+        )
+        self.assertEqual(
+            (full.unet, full.clip1),
+            ("Ideogram\\ideogram_4.6_bf16.safetensors", "Qwen-Image-2.1\\qwen3vl_8b_bf16.safetensors"),
+        )
+        self.assertEqual((small.lora, full.lora), ("", ""))
+        self.assertLess(entries[INT8].min_vram_gb, entries[BF16].min_vram_gb)
+
+    def test_the_magic_prompt_is_the_same_model_with_its_lora(self):
+        entries = self.discover()
+        self.assertEqual(entries[INT8_MAGIC].name, "Ideogram 4.6 Dev INT8 · Magic prompt · Studio")
+        self.assertEqual(entries[BF16_MAGIC].name, "Ideogram 4.6 Dev BF16 · Magic prompt · Studio")
+        for plain, magic in ((INT8, INT8_MAGIC), (BF16, BF16_MAGIC)):
+            one, other = catalog.model_spec_for(entries[plain]), catalog.model_spec_for(entries[magic])
+            self.assertEqual(other.lora, "Ideogram\\" + remote_models.IDEOGRAM46_MAGIC_LORA)
+            self.assertEqual((other.unet, other.clip1, other.vae), (one.unet, one.clip1, one.vae))
+        _, _, node = engine()
+        without = self.discover(LoraLoader=node("LoraLoader", lora_name=["other.safetensors"]))
+        self.assertEqual(list(without), [INT8, BF16])
+        self.assertEqual(list(self.discover(LoraLoader={})), [INT8, BF16])
+
+    def test_a_host_offers_the_versions_it_has_and_one_encoder_serves_both(self):
+        _, _, node = engine()
+        only_small = self.discover(UNETLoader=node("UNETLoader", unet_name=["ideogram_4.6_int8_convrot.safetensors"]))
+        self.assertEqual(list(only_small), [INT8, INT8_MAGIC])
+        only_full = self.discover(UNETLoader=node("UNETLoader", unet_name=["ideogram_4.6_bf16.safetensors"]))
+        self.assertEqual(list(only_full), [BF16, BF16_MAGIC])
+        # A host with the full-precision encoder alone, which then runs the smaller model too.
+        entries = self.discover(
+            CLIPLoader=self.clips("qwen3vl_8b_bf16.safetensors", "qwen3vl_8b_fp8_scaled.safetensors")
+        )
+        self.assertEqual(
+            {catalog.model_spec_for(entry).clip1 for entry in entries.values()}, {"qwen3vl_8b_bf16.safetensors"}
+        )
+        entries = self.discover(CLIPLoader=self.clips("qwen3vl_8b_int8_convrot.safetensors"))
+        self.assertEqual(catalog.model_spec_for(entries[BF16]).clip1, "qwen3vl_8b_int8_convrot.safetensors")
+
+    def test_a_comfyui_that_only_knows_ideogram_4_offers_nothing(self):
+        # Before 0.48.0 the scheduler and the CLIP type are there, and a 4.6 file would load with the wrong latents.
+        self.assertEqual(self.discover(Ideogram46MagicPrompt={}), {})
+
+    def test_it_needs_every_node_its_clip_type_an_encoder_and_the_vae(self):
+        _, info, node = engine()
+        for name in remote_models.IDEOGRAM46_NODES:
+            with self.subTest(node=name):
+                self.assertEqual(self.discover(**{name: {}}), {})
+        clips = info["CLIPLoader"]["CLIPLoader"]["input"]["required"]["clip_name"][0]
+        self.assertEqual(
+            self.discover(CLIPLoader=node("CLIPLoader", clip_name=clips, type=["flux3", "qwen_image"])), {}
+        )
+        # Qwen Image 2.1's encoder is the same model in another packing; only the two published for Ideogram are used.
+        self.assertEqual(self.discover(CLIPLoader=self.clips("qwen3vl_8b_fp8_scaled.safetensors")), {})
+        self.assertEqual(self.discover(VAELoader=node("VAELoader", vae_name=["flux2-vae_small.safetensors"])), {})
+        self.assertEqual(self.discover(UNETLoader=node("UNETLoader", unet_name=["ideogram_4_bf16.safetensors"])), {})
+
+    def test_the_vae_may_sit_in_a_folder(self):
+        _, _, node = engine()
+        entries = self.discover(VAELoader=node("VAELoader", vae_name=["Flux.2\\flux2-vae.safetensors"]))
+        self.assertEqual(catalog.model_spec_for(entries[INT8]).vae, "Flux.2\\flux2-vae.safetensors")
+
+    def test_generate_keeps_its_first_pick_and_prefers_the_plain_smaller_one_among_ideograms(self):
+        client, _, _ = engine()
+        ids = [
+            entry.id for entry in remote_models.discover(client, "Studio") if generate.CAPABILITY in entry.capabilities
+        ]
+        self.assertEqual(generate.default_model(ids), remote_models.FLUX3_KLEIN_ID)
+        self.assertEqual(generate.default_model([BF16_MAGIC, INT8_MAGIC, BF16, INT8]), INT8)
+        self.assertEqual(generate.default_model([BF16_MAGIC, BF16]), BF16)
+        self.assertEqual(generate.default_model(ids, saved=BF16_MAGIC), BF16_MAGIC)
+
+    def test_the_other_families_are_found_as_before_beside_it(self):
+        client, _, _ = engine()
+        with_it = [entry.id for entry in remote_models.discover(client, "Studio")]
+        client, _, _ = engine(Ideogram46MagicPrompt={})
+        without = [entry.id for entry in remote_models.discover(client, "Studio")]
+        self.assertEqual([model for model in with_it if "ideogram" not in model], without)
+        self.assertEqual([model for model in with_it if "ideogram" in model], [INT8, BF16, INT8_MAGIC, BF16_MAGIC])
 
 
 class SdxlCheckpointTests(unittest.TestCase):

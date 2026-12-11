@@ -70,6 +70,40 @@ class RoutingTests(unittest.TestCase):
         restarted = EngineRoutes(self.app, self.profile)
         self.assertEqual(restarted.app_for("fill").settings.active_model, edit.settings.active_model)
 
+    def test_generate_has_an_engine_of_its_own(self):
+        self.assertEqual((mode_for("generate"), mode_for("fill")), ("generate", "edit"))
+        self.assertEqual(mode_for(mode_for("generate")), "generate")  # the service resolves a route twice
+        own = "http://localhost:19903"
+        described = self.routes.save(True, dict(self.choices, generate=own))
+        self.assertEqual(described["routes"]["generate"], own)
+        self.assertEqual(self.routes.app_for("generate").server.url(), own)
+        self.assertEqual(self.routes.app_for("fill").server.url(), self.choices["edit"])
+        self.assertEqual(self.routes.app_for("txt2img").server.url(), self.choices["edit"])  # Create stays with Edit
+        self.assertEqual(EngineRoutes(self.app, self.profile).describe(), described)
+        self.routes.save(False, dict(self.choices, generate=own))
+        self.assertIs(self.routes.app_for("generate"), self.app)
+
+    def test_assignments_from_before_generate_had_its_own_engine_keep_it_on_edits(self):
+        # A three-engine choice, as the panels sent it and as engine-routing.json held it until now.
+        self.routes.save(True, self.choices)
+        self.assertEqual(self.routes.routes["generate"], self.choices["edit"])
+        self.assertIs(self.routes.app_for("generate"), self.routes.app_for("fill"))
+        old = {"enabled": True, "routes": {mode: self.routes.routes[mode] for mode in ("select", "edit", "remove")}}
+        self.routes.path.write_text(json.dumps(old), encoding="utf-8")
+        reopened = EngineRoutes(self.app, self.profile)
+        self.assertTrue(reopened.enabled)
+        self.assertEqual(reopened.routes["generate"], self.choices["edit"])
+        self.assertEqual(reopened.app_for("generate").server.url(), self.choices["edit"])
+
+    def test_generate_takes_any_engine_but_the_select_helper(self):
+        modes = {choice["id"]: choice["modes"] for choice in self.routes.describe()["choices"]}
+        self.assertEqual(modes[HELPER], ["select"])
+        self.assertTrue(all("generate" in offered for key, offered in modes.items() if key != HELPER))
+        with self.assertRaises(ValueError):
+            self.routes.save(True, dict(self.choices, generate=HELPER))
+        with self.assertRaisesRegex(ValueError, "Generate, Select, Edit and Remove"):
+            self.routes.save(True, {"select": SHARED})
+
     def test_busy_assignment_and_cancel_stay_with_running_engine(self):
         self.routes.save(True, self.choices)
         service = Service.__new__(Service)
@@ -85,9 +119,3 @@ class RoutingTests(unittest.TestCase):
         service.cancel()
         service._job_app._active_backend.cancel.assert_called_once_with()
         self.app._active_backend.cancel.assert_not_called()
-
-    def test_generate_runs_on_the_edit_engine_like_fill(self):
-        self.assertEqual(mode_for("generate"), mode_for("fill"))
-        self.routes.save(True, self.choices)
-        self.assertIs(self.routes.app_for("generate"), self.routes.app_for("fill"))
-        self.assertEqual(self.routes.app_for("generate").server.url(), self.choices["edit"])

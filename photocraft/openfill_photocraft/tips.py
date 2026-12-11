@@ -18,6 +18,10 @@ from openfill.remote_models import (
     DEV_ID,
     FLUX3_KLEIN_ID,
     H3_IMAGE_ID,
+    IDEOGRAM46_BF16_ID,
+    IDEOGRAM46_BF16_MAGIC_ID,
+    IDEOGRAM46_INT8_ID,
+    IDEOGRAM46_INT8_MAGIC_ID,
     LAMA_ID,
     MOSS_ANYPAINT_ID,
     MOSS_IMAGE_ID,
@@ -77,7 +81,7 @@ METHODS = {
     AUTO_REMOVAL: _tip(
         "Automatic: makes two repairs with the methods that rated best for a selection this size, and you keep "
         "the better one. Where the surroundings are plain (a studio backdrop, a wall, a clear sky), Local's repair "
-        "is shown as a third.",
+        "is shown as a third, and from 1% of the picture so is Ideogram 4.6 Dev's where the engine has it.",
         "the better of two rated 4.2 stars (a 4 or 5 on three pictures in four), against 3.3 for RORem alone; a "
         "repair that leaves the object is replaced by the next method.",
         "takes longer than one method: about 35 s once a selection covers 1% of the picture and about a minute over "
@@ -173,6 +177,51 @@ MODELS = {
     ),
 }
 
+
+# Rated on 2026-12-10 by a blind panel of AI raters (129 removals).
+_IDEOGRAM_REMOVE = (
+    "For Remove: a blind panel of AI raters put its repair above RORem's and FLUX 3's on the same photos from 1% "
+    "of the picture up (3.5 stars, the panel's: its stars are not on the scale of the other tips'), so Automatic "
+    "shows it beside theirs. It rebuilds "
+    "railings, grass and lines that others smear; it can put a new object where the old one stood, and is weaker on "
+    "3D renders, on selections over a fifth of the picture and on thin parts under 1%. Automatic drops a repair that "
+    "kept the grey it was shown the selection in; picked by hand as the Method, such a repair is shown."
+)
+
+
+def _ideogram46(version: str, magic: bool) -> str:
+    """Ideogram 4.6 Dev's tip: one of its two model files, sent the description as written or through its magic prompt."""
+    # The times are what the engines it was timed on measured: the two versions differ on some cards and not on others.
+    which = {"INT8": "The smaller of its two versions (9.6 GB), for cards from 24 GB: it draws the same picture as "
+                     "the full one, with an occasional slip in fine detail such as a finger. Depending on the card it "
+                     "takes the same time as the full one or about half of it.",
+             "BF16": "Its full-precision version (18.6 GB), for cards with 48 GB or more: the same picture as INT8 "
+                     "with slightly cleaner fine detail. Depending on the card it takes the same time as INT8 or "
+                     "about twice as long."}[version]
+    licence = "its licence allows commercial use only under US$1M annual revenue; cannot edit a selection"
+    if magic:
+        return _tip(
+            f"Ideogram 4.6 Dev {version} with its magic prompt: the text encoder first rewrites the description into the "
+            f"long caption the model was trained on, then the picture is drawn in 12 steps. {which} Offered in Generate only.",
+            "fuller layouts from a short description, such as a designed magazine cover.",
+            "adds things that were not asked for (taglines, dates, extra objects), so use the entry without it for exact "
+            "wording; the rewriting adds about 15 s to each job on a fast card and over a minute on a slow one; "
+            + licence + " or remove.",
+        )
+    return _tip(
+        f"Ideogram 4.6 Dev {version}: draws the picture in 12 steps from the description as written, at 1 to 4 megapixels. "
+        f"{which} Offered in Generate and Remove.",
+        "quick; prints quoted words and keeps to named hex colours, so it suits logos, posters and labels.",
+        "a flat design can get a painted transparency checkerboard unless you name its background; ordinary photographs "
+        "are no better than the other models'; " + licence + ".",
+    ) + "\n" + _IDEOGRAM_REMOVE
+
+
+MODELS.update({
+    IDEOGRAM46_INT8_ID: _ideogram46("INT8", False), IDEOGRAM46_BF16_ID: _ideogram46("BF16", False),
+    IDEOGRAM46_INT8_MAGIC_ID: _ideogram46("INT8", True), IDEOGRAM46_BF16_MAGIC_ID: _ideogram46("BF16", True),
+})
+
 # Models known only by how they are run (downloaded catalog models, discovered SDXL checkpoints).
 TEMPLATES = {
     "sdxl_edit": _tip(
@@ -226,6 +275,9 @@ GENERATE = {
 }
 GENERATE[DEV_HERETIC_ID] = GENERATE[DEV_ID].replace("FIBO 2.0 Dev:", "FIBO 2.0 Dev with the Heretic encoder:")
 GENERATE[TURBO_HERETIC_ID] = GENERATE[TURBO_ID].replace("Turbo:", "Turbo with the Heretic encoder:")
+# In Generate a tip is about drawing: what the model does in Remove is left out there.
+GENERATE.update({model_id: MODELS[model_id].split("\nFor Remove: ")[0] for model_id in (
+    IDEOGRAM46_INT8_ID, IDEOGRAM46_BF16_ID, IDEOGRAM46_INT8_MAGIC_ID, IDEOGRAM46_BF16_MAGIC_ID)})
 GENERATE_TEMPLATES = {
     "sdxl_edit": f"An SDXL checkpoint: draws the picture in 25 steps, at about 1 megapixel. {_WHOLE}",
 }
@@ -390,8 +442,9 @@ CONTROLS = {
     "models.token": "A free Hugging Face access token. FLUX needs it because its download requires accepting a license.",
     "models.save_token": "Save the key on this computer. It is only sent to Hugging Face.",
     # engine
-    "engine.multi": "Use a different ComfyUI engine for Select, Edit and Remove, for example a small card for "
-                    "Select and a large one for Edit.",
+    "engine.multi": "Use a different ComfyUI engine for Generate, Select, Edit and Remove, for example a small card "
+                    "for Select and a large one for Edit.",
+    "engine.generate": "The engine that runs Generate. Its models fill Generate's Model dropdown.",
     "engine.select": "The engine that runs Select (WeVisOne-VL).",
     "engine.edit": "The engine that runs Edit. Its models fill the Model dropdown.",
     "engine.remove": "The engine that runs Remove. Its models decide which methods Remove offers.",

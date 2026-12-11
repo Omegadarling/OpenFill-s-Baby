@@ -27,6 +27,8 @@ H3_IMAGE_EDIT_TEMPLATE = "h3_image_edit"
 MOSS_ANYPAINT_TEMPLATE = "moss_anypaint"
 # MOSS-Image on its own (no AnyPaint adapter): a picture from a prompt alone, nothing to edit.
 MOSS_IMAGE_TEMPLATE = "moss_image_txt2img"
+# Ideogram 4.6 Dev: a picture from a prompt alone. Its reference editing is not offered here.
+IDEOGRAM46_TEMPLATE = "ideogram46_txt2img"
 # FLUX 3 Image Klein (ComfyUI packaging): one picture, the selection greyed in the reference, selection edits only.
 FLUX3_KLEIN_EDIT_TEMPLATE = "flux3_klein_edit"
 EDIT_REFERENCE_OPTIONS = {
@@ -112,7 +114,9 @@ class ModelSpec:
     clip2: str = ""  # text encoder 2 (CLIP-L)
     vae: str = ""  # separate VAE file
     inpaint_model: str = ""  # LaMa / MAT file for prompt-free removal
-    lora: str = ""  # LoRA applied to the diffusion model (the FLUX Fill object-removal LoRA)
+    # A LoRA: FLUX Fill's object-removal LoRA on the diffusion model, MOSS AnyPaint's adapter, or Ideogram 4.6's
+    # magic prompt LoRA, which goes on the text encoder.
+    lora: str = ""
     lora2: str = ""  # second LoRA after ``lora`` (MOSS AnyPaint's 8-step DMD2 adapter)
 
     @property

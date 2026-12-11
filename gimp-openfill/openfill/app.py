@@ -27,6 +27,7 @@ from . import catalog as cat
 from .backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
+    IDEOGRAM46_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
     MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
@@ -415,6 +416,8 @@ class App:
             return geometry.ModelProfile("flux3_klein", min_side=768, max_side=2048, min_context=256, multiple=16)
         if model.effective_template == H3_IMAGE_EDIT_TEMPLATE:
             return geometry.ModelProfile("h3_image", min_side=768, max_side=2048, min_context=256, multiple=32)
+        if model.effective_template == IDEOGRAM46_TEMPLATE:   # its removals; Generate sizes itself (txt2img_size)
+            return geometry.ModelProfile("ideogram46", min_side=768, max_side=2048, min_context=256, multiple=32)
         if model.effective_template == MOSS_ANYPAINT_TEMPLATE:
             return geometry.ModelProfile("moss_anypaint", min_side=768, max_side=1024, min_context=256, multiple=16)
         if model.arch == "fibo2":
@@ -447,6 +450,10 @@ class App:
             # MOSS-Image's own text-to-image recipe.
             steps, cfg, sampler = workflow.MOSS_IMAGE_STEPS, workflow.MOSS_IMAGE_CFG, workflow.MOSS_IMAGE_SAMPLER
             scheduler, denoise = "simple", 1.0
+        elif model.effective_template == IDEOGRAM46_TEMPLATE:
+            # Ideogram 4.6's published recipe: 12 Euler steps without guidance. Its graph takes the schedule from
+            # the model's own scheduler node, so the name here is not used.
+            steps, cfg, sampler, scheduler, denoise = workflow.IDEOGRAM46_STEPS, 1.0, "euler", "simple", 1.0
         elif model.arch == "fibo2":
             turbo = "turbo" in model.unet.lower()
             cfg, sampler, scheduler, steps = (1.0 if turbo else 5.0), "euler", "simple", (4 if turbo else 30)
@@ -984,6 +991,7 @@ class App:
         h3_removal = remote_removal and model.effective_template == H3_IMAGE_EDIT_TEMPLATE
         moss_removal = remote_removal and model.effective_template == MOSS_ANYPAINT_TEMPLATE
         flux3_removal = remote_removal and model.effective_template == FLUX3_KLEIN_EDIT_TEMPLATE
+        ideogram_removal = remote_removal and model.effective_template == IDEOGRAM46_TEMPLATE
         if remote_removal and entry is not None and entry.id in self.settings.hidden_models:
             raise BackendError("This removal model is hidden. Choose a visible method.")
         if remote_removal and (
@@ -998,6 +1006,7 @@ class App:
                 H3_IMAGE_EDIT_TEMPLATE,
                 MOSS_ANYPAINT_TEMPLATE,
                 FLUX3_KLEIN_EDIT_TEMPLATE,
+                IDEOGRAM46_TEMPLATE,
             )
         ):
             raise BackendError("Choose an available removal model in Remove.")
@@ -1081,6 +1090,9 @@ class App:
         elif model.effective_template == H3_IMAGE_EDIT_TEMPLATE:
             ww, wh = workflow.h3_image_size(ctx.width, ctx.height)
             ws = geometry.WorkingSize(ww, wh, min(ww / ctx.width, wh / ctx.height))
+        elif model.effective_template == IDEOGRAM46_TEMPLATE:
+            ww, wh = workflow.ideogram46_removal_size(ctx.width, ctx.height)
+            ws = geometry.WorkingSize(ww, wh, min(ww / ctx.width, wh / ctx.height))
         elif model.effective_template == MOSS_ANYPAINT_TEMPLATE:
             ww, wh = workflow.moss_anypaint_size(ctx.width, ctx.height)
             ws = geometry.WorkingSize(ww, wh, min(ww / ctx.width, wh / ctx.height))
@@ -1113,6 +1125,8 @@ class App:
             prompt, negative = workflow.MOSS_ANYPAINT_REMOVAL_PROMPT, ""
         elif flux3_removal:
             prompt, negative = workflow.FLUX3_REMOVAL_PROMPT, ""
+        elif ideogram_removal:
+            prompt, negative = workflow.IDEOGRAM46_REMOVAL_PROMPT, ""
         elif qwen_removal:
             prompt = self.QWEN_REMOVAL_PROMPT
             negative = ""

@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from .backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
+    IDEOGRAM46_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
     MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
@@ -61,6 +62,42 @@ FLUX3_KLEIN_NODES = ("ReferenceMultiLatent", "ModelSamplingFlux", "EmptyFlux2Lat
 FLUX3_KLEIN_UNET = "FLUX-3-Image-Klein/flux3-image-klein-nvfp4.safetensors"
 FLUX3_KLEIN_ENCODER = "FLUX-3-Image-Klein/qwen3vl_4b_bf16.safetensors"
 FLUX3_KLEIN_VAE = "FLUX-3-Image-Klein/flux2-vae.safetensors"
+# Ideogram 4.6 Dev (ComfyUI packaging from ideogram-ai/Ideogram-4.6-dev-Comfy), text to image only here. Each of its
+# two model files is an entry of its own, so the artist picks: INT8 (9.6 GB) is the smaller one, for 24 GB cards;
+# BF16 (18.6 GB) is the full-precision model. Each is offered once more with the magic prompt when its LoRA is visible.
+IDEOGRAM46_INT8_ID = "remote-ideogram-4.6-dev-int8"
+IDEOGRAM46_BF16_ID = "remote-ideogram-4.6-dev-bf16"
+IDEOGRAM46_INT8_MAGIC_ID = IDEOGRAM46_INT8_ID + "-magic"
+IDEOGRAM46_BF16_MAGIC_ID = IDEOGRAM46_BF16_ID + "-magic"
+IDEOGRAM46_INT8_FILE, IDEOGRAM46_BF16_FILE = "ideogram_4.6_int8_convrot.safetensors", "ideogram_4.6_bf16.safetensors"
+IDEOGRAM46_INT8_ENCODER, IDEOGRAM46_BF16_ENCODER = "qwen3vl_8b_int8_convrot.safetensors", "qwen3vl_8b_bf16.safetensors"
+IDEOGRAM46_VAE_FILE = "flux2-vae.safetensors"
+IDEOGRAM46_MAGIC_LORA = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+# ComfyUI before 0.48.0 already has Ideogram 4's scheduler and CLIP type and would load a 4.6 file as Ideogram 4, with
+# the wrong latent statistics. The magic prompt node arrived with 4.6 support, so it is required as the sign of a
+# ComfyUI that runs 4.6, also for the entries that do not use it.
+IDEOGRAM46_NODES = (
+    "Ideogram46MagicPrompt",
+    "Ideogram4Scheduler",
+    "EmptyFlux2LatentImage",
+    "BasicGuider",
+    "RandomNoise",
+    "KSamplerSelect",
+    "SamplerCustomAdvanced",
+)
+# What its removal graph needs besides (``workflow.build_ideogram46_removal``): where one is missing, the model is
+# offered in Generate only.
+IDEOGRAM46_REMOVAL_NODES = (
+    "ReferenceMultiLatent",
+    "EmptyImage",
+    "ImageCompositeMasked",
+    "ImageToMask",
+    "ThresholdMask",
+    "MaskToImage",
+    "ImageScale",
+    "CLIPTextEncode",
+    "VAEDecode",
+)
 
 
 def _first_filename(names: list[str], wanted: tuple[str, ...]) -> str:
@@ -201,6 +238,75 @@ def _discover_flux3_klein(client: ComfyClient, source_label: str) -> list[ModelE
             ),
         )
     ]
+
+
+def _discover_ideogram46(client: ComfyClient, source_label: str) -> list[ModelEntry]:
+    """Offer Ideogram 4.6 Dev for text to image on a ComfyUI that runs 4.6: one entry for each of its model files that
+    is visible beside a text encoder and the FLUX.2 VAE, and each again with the magic prompt when its LoRA is there.
+    The plain entries are removal methods too where the nodes of the removal graph are there; the magic prompt writes
+    a picture's description, which a removal has no use for, so its entries stay in Generate."""
+    from dataclasses import replace
+
+    if not all(client.object_info(node).get(node) for node in IDEOGRAM46_NODES):
+        return []
+    clip_info = client.object_info("CLIPLoader")
+    if "ideogram4" not in _options(clip_info, "CLIPLoader", "type"):
+        return []
+    unets = _options(client.object_info("UNETLoader"), "UNETLoader", "unet_name")
+    clips = _options(clip_info, "CLIPLoader", "clip_name")
+    vae = _filename(_options(client.object_info("VAELoader"), "VAELoader", "vae_name"), IDEOGRAM46_VAE_FILE)
+    lora = _filename(_options(client.object_info("LoraLoader"), "LoraLoader", "lora_name"), IDEOGRAM46_MAGIC_LORA)
+    removes = all(client.object_info(node).get(node) for node in IDEOGRAM46_REMOVAL_NODES)
+    entries = []
+    # Each model runs with the text encoder of its own precision; the other one stands in where a host has only that.
+    for model_id, label, filename, encoders, vram in (
+        (IDEOGRAM46_INT8_ID, "INT8", IDEOGRAM46_INT8_FILE, (IDEOGRAM46_INT8_ENCODER, IDEOGRAM46_BF16_ENCODER), 24),
+        (IDEOGRAM46_BF16_ID, "BF16", IDEOGRAM46_BF16_FILE, (IDEOGRAM46_BF16_ENCODER, IDEOGRAM46_INT8_ENCODER), 48),
+    ):
+        unet, encoder = _filename(unets, filename), _first_filename(clips, encoders)
+        if not (unet and encoder and vae):
+            continue
+        entries.append(
+            ModelEntry(
+                id=model_id,
+                name=f"Ideogram 4.6 Dev {label} · {source_label}",
+                tier="edit",
+                capabilities=("remove", "txt2img") if removes else ("txt2img",),
+                arch="ideogram46",
+                template=IDEOGRAM46_TEMPLATE,
+                page="https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy",
+                license_name="Ideogram 4.6 Non-Commercial License",
+                license_url="https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy",
+                # Gated where it is published; nothing is downloaded here, so no key is asked for.
+                gated=False,
+                source_type="first-party",
+                uploader="Ideogram",
+                min_vram_gb=vram,
+                requires_nodes=(),
+                requires_models=(),
+                source="remote",
+                family="ideogram46",
+                files=(
+                    FileSpec("unet", "", "diffusion_models/" + unet),
+                    FileSpec("clip1", "", "text_encoders/" + encoder),
+                    FileSpec("vae", "", "vae/" + vae),
+                ),
+            )
+        )
+    if lora:
+        entries.extend(
+            [
+                replace(
+                    entry,
+                    id=entry.id + "-magic",
+                    capabilities=("txt2img",),
+                    name=entry.name.replace(f" · {source_label}", f" · Magic prompt · {source_label}"),
+                    files=(*entry.files, FileSpec("lora", "", "loras/" + lora)),
+                )
+                for entry in entries
+            ]
+        )
+    return entries
 
 
 def _discover_h3_image(client: ComfyClient, source_label: str) -> list[ModelEntry]:
@@ -526,6 +632,7 @@ def discover(client: ComfyClient, source_label: str = "Local ComfyUI") -> list[M
         ("MOSS AnyPaint", _discover_moss_anypaint),
         ("MOSS Image", _discover_moss_image),
         ("FLUX 3 Klein", _discover_flux3_klein),
+        ("Ideogram 4.6", _discover_ideogram46),
         ("LaMa", _discover_lama),
         ("RORem", _discover_rorem),
     ):

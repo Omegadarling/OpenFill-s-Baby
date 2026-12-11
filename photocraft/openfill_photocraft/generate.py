@@ -15,6 +15,10 @@ from openfill.remote_models import (
     DEV_ID,
     FLUX3_KLEIN_ID,
     H3_IMAGE_ID,
+    IDEOGRAM46_BF16_ID,
+    IDEOGRAM46_BF16_MAGIC_ID,
+    IDEOGRAM46_INT8_ID,
+    IDEOGRAM46_INT8_MAGIC_ID,
     MOSS_IMAGE_ID,
     QWEN21_FULL_ID,
     QWEN21_LIGHTNING_ID,
@@ -32,7 +36,19 @@ NO_MODELS = _NO_MODELS + " Install one in Manage Models, such as DreamShaper 8."
 NO_MODELS_SERVER = _NO_MODELS + " Add one to that server's ComfyUI, for example FLUX 3 Klein or Qwen Image 2.1."
 # The first model Generate offers: the quicker ones that draw well come before the slower ones.
 # A model the artist picked stays picked while the engine still offers it.
-PREFERRED = (FLUX3_KLEIN_ID, QWEN21_LIGHTNING_ID, H3_IMAGE_ID, QWEN21_FULL_ID, DEV_ID, MOSS_IMAGE_ID)
+# Ideogram 4.6 comes last: it is a model to pick for lettering and layout, and its licence is the narrowest.
+PREFERRED = (
+    FLUX3_KLEIN_ID,
+    QWEN21_LIGHTNING_ID,
+    H3_IMAGE_ID,
+    QWEN21_FULL_ID,
+    DEV_ID,
+    MOSS_IMAGE_ID,
+    IDEOGRAM46_INT8_ID,
+    IDEOGRAM46_BF16_ID,
+    IDEOGRAM46_INT8_MAGIC_ID,
+    IDEOGRAM46_BF16_MAGIC_ID,
+)
 
 
 def no_models(remote: bool) -> list[str]:

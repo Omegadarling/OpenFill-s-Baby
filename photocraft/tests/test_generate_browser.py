@@ -46,6 +46,16 @@ class GenerateBrowserTests(unittest.TestCase):
         self.html = PAGE.read_text(encoding="utf-8")
         self.script = re.search(r"<script>(.*?)</script>", self.html, re.DOTALL).group(1)
 
+    def test_multi_engine_has_a_picker_for_generate(self):
+        self.assertIn('const engineModes=["generate","select","edit","remove"];', self.script)
+        self.assertIn('<select id="engine-generate" aria-label="Generate engine">', self.html)
+        self.assertIn('data-tip="engine.generate"', self.html)
+        self.assertIn("engine.generate", tips.CONTROLS)
+        self.assertLess(self.html.index('id="engine-generate"'), self.html.index('id="engine-select"'))
+        # syncRoutes fills one picker per mode by its id: every mode in the list needs its element.
+        for mode in json.loads(re.search(r"const engineModes=(\[[^\]]*\]);", self.script).group(1)):
+            self.assertEqual(self.html.count(f'<select id="engine-{mode}"'), 1, mode)
+
     def part(self, start, end):
         return self.script[self.script.index(start) : self.script.index(end)]
 

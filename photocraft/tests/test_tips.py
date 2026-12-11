@@ -86,13 +86,20 @@ class TipTextTests(unittest.TestCase):
             remote_models.TURBO_HERETIC_ID,
             remote_models.MOSS_IMAGE_ID,
         ]
+        ideograms = [
+            remote_models.IDEOGRAM46_INT8_ID,
+            remote_models.IDEOGRAM46_BF16_ID,
+            remote_models.IDEOGRAM46_INT8_MAGIC_ID,
+            remote_models.IDEOGRAM46_BF16_MAGIC_ID,
+        ]
+        can += ideograms
         for model_id in can:
             with self.subTest(model_id):
                 text = tips.model_tip(model_id, (), generate.KIND)
                 self.assertTrue(text)
                 for wrong in ("For Remove", "the change", "edits the selection", "rated"):
                     self.assertNotIn(wrong, text)
-                if model_id != remote_models.MOSS_IMAGE_ID:  # MOSS Image has one tip: it only generates
+                if model_id not in (remote_models.MOSS_IMAGE_ID, *ideograms):  # these have a tip of their own for Generate
                     self.assertIn("Describe the whole picture.", text)
                     self.assertNotEqual(text, tips.model_tip(model_id))
         # The steps each tip names are the ones the app runs the model with: asked of the sampler, not written twice.
@@ -102,6 +109,7 @@ class TipTextTests(unittest.TestCase):
         from openfill.backend import (
             FLUX3_KLEIN_EDIT_TEMPLATE,
             H3_IMAGE_EDIT_TEMPLATE,
+            IDEOGRAM46_TEMPLATE,
             QWEN21_EDIT_TEMPLATE,
             QWEN21_LIGHTNING_FILE,
             ModelSpec,
@@ -125,11 +133,15 @@ class TipTextTests(unittest.TestCase):
             ),
             remote_models.DEV_ID: ModelSpec(arch="fibo2", unet="fibo2_dev_nvfp4.safetensors"),
             remote_models.TURBO_ID: ModelSpec(arch="fibo2", unet="fibo2_edit_turbo.safetensors"),
+            **{
+                model_id: ModelSpec(arch="ideogram46", template=IDEOGRAM46_TEMPLATE, unet="ideogram.safetensors")
+                for model_id in ideograms
+            },
         }
         for model_id, spec in specs.items():
             steps = App.sampling(app, spec, 1, 42).steps
             self.assertIn(f"in {steps} steps", tips.GENERATE[model_id], model_id)
-        self.assertEqual({App.sampling(app, spec, 1, 42).steps for spec in specs.values()}, {16, 25, 4, 6, 30})
+        self.assertEqual({App.sampling(app, spec, 1, 42).steps for spec in specs.values()}, {16, 25, 4, 6, 30, 12})
         sdxl = App.sampling(app, ModelSpec(arch="sdxl", template="sdxl_edit", checkpoint="x.safetensors"), 1, 42).steps
         self.assertIn(f"in {sdxl} steps", tips.GENERATE_TEMPLATES["sdxl_edit"])
         rows = [
@@ -141,6 +153,22 @@ class TipTextTests(unittest.TestCase):
         self.assertEqual(tips.model_tip("catalog-model", rows, generate.KIND), tips.GENERATE_ANY)
         self.assertEqual(set(tips.generate_tips(rows)), {"remote-sdxl-a", "catalog-model"})  # only what can generate
         self.assertIn("75% change strength", tips.model_tip("remote-sdxl-a", rows))  # the Edit tip is unchanged
+
+    def test_ideograms_times_depend_on_the_card(self):
+        small, full = tips.MODELS[remote_models.IDEOGRAM46_INT8_ID], tips.MODELS[remote_models.IDEOGRAM46_BF16_ID]
+        self.assertIn("Depending on the card it takes the same time as the full one or about half of it.", small)
+        self.assertIn("Depending on the card it takes the same time as INT8 or about twice as long.", full)
+        for magic in (remote_models.IDEOGRAM46_INT8_MAGIC_ID, remote_models.IDEOGRAM46_BF16_MAGIC_ID):
+            self.assertIn("about 15 s to each job on a fast card and over a minute on a slow one", tips.MODELS[magic])
+        # No tip gives a time as if it held on every card.
+        for model_id in (
+            remote_models.IDEOGRAM46_INT8_ID,
+            remote_models.IDEOGRAM46_BF16_ID,
+            remote_models.IDEOGRAM46_INT8_MAGIC_ID,
+            remote_models.IDEOGRAM46_BF16_MAGIC_ID,
+        ):
+            self.assertNotIn("in about half the time", tips.MODELS[model_id])
+            self.assertNotIn("in about twice the time", tips.MODELS[model_id])
 
     def test_generates_variations_tip_promises_no_picker(self):
         self.assertIn("pick one", tips.CONTROLS["variations"])

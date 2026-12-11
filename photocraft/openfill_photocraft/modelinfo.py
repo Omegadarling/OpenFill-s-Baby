@@ -48,6 +48,12 @@ def model_detail(row: dict[str, Any], needed_by: str = "") -> str:
         return "Eight steps · describe the finished image · repaints the selected area"
     if row.get("template") == "moss_image_txt2img":
         return "25 steps · a picture from a description alone · Generate only"
+    if row.get("template") == "ideogram46_txt2img":
+        model_id = str(row.get("id", ""))
+        version = "Full-precision BF16" if "-bf16" in model_id else "Smaller INT8"
+        prompt = "magic prompt rewrites the description" if model_id.endswith("-magic") else "description as written"
+        where = "Generate and Remove" if "remove" in (row.get("capabilities") or ()) else "Generate only"
+        return f"{version} · 12 steps · {prompt} · {where}"
     if row.get("template") == "fibo2_edit":
         encoder = "Heretic NVFP4 encoder" if str(row.get("id", "")).endswith("-heretic") else "Original BF16 encoder"
         return f"{encoder} · instruction editing · selected area or whole image" + also

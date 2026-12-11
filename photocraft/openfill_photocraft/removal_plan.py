@@ -16,6 +16,8 @@ from openfill.remote_models import (
     DEV_ID,
     FLUX3_KLEIN_ID,
     H3_IMAGE_ID,
+    IDEOGRAM46_BF16_ID,
+    IDEOGRAM46_INT8_ID,
     LAMA_ID,
     MOSS_ANYPAINT_ID,
     QWEN21_LIGHTNING_ID,
@@ -32,6 +34,7 @@ FAMILIES = {
     "lama": (LAMA_ID, "lama-big"),
     "qwen": (QWEN21_LIGHTNING_ID,),
     "flux3": (FLUX3_KLEIN_ID,),
+    "ideogram": (IDEOGRAM46_INT8_ID, IDEOGRAM46_BF16_ID),  # the smaller one first: it makes the same picture
     "local": (TEXTURE_REMOVAL,),
 }
 # Names short enough to sit under a thumbnail.
@@ -47,7 +50,16 @@ SHORT = {
     H3_IMAGE_ID: "H3",
     MOSS_ANYPAINT_ID: "AnyPaint",
     FLUX3_KLEIN_ID: "FLUX 3",
+    IDEOGRAM46_INT8_ID: "Ideogram",
+    IDEOGRAM46_BF16_ID: "Ideogram",
 }
+# Families whose repair is shown beside the table's, from this share of the picture up, tried after the table's
+# first. They are not in ``removal_table``, which is written from the artist's ratings of every method on the same
+# pictures. Ideogram 4.6 Dev was rated later (2026-12-10: a blind panel on 129 removals, and the artist's first
+# stars): with FLUX 3 and RORem it had a good repair on 36 of the 46 rated corpus pictures from 1% and on 15 of 27
+# held-out ones, FLUX 3 with RORem on 32 and 8, so it is added and replaces neither. Under 1% it was no better
+# than RORem's two.
+EXTRAS = (("ideogram", 0.01),)
 TIP = (
     "Automatic makes two repairs with the methods that rated best for a selection this size, and a third with "
     "Local where the surroundings are plain. Keep the best one."
@@ -69,8 +81,49 @@ def _resolve(family: str, available) -> str | None:
     return next((method for method in FAMILIES.get(family, ()) if method in available), None)
 
 
+def extras(share: float, available) -> list[str]:
+    """The installed methods whose repair is shown beside the table's for a selection covering ``share``."""
+    return [
+        method
+        for family, least in EXTRAS
+        if share >= least
+        for method in (_resolve(family, available),)
+        if method is not None
+    ]
+
+
+def extra_note(available) -> str:
+    """What the advice adds where an extra method is installed: from which size of selection its repair is shown."""
+    return "".join(
+        f" From {percent(least)} of the picture Automatic adds a repair with {short_label(method)}."
+        for family, least in EXTRAS
+        for method in (_resolve(family, available),)
+        if method is not None
+    )
+
+
+def results(share: float, available) -> int:
+    """How many repairs Automatic shows for a selection covering ``share``: ``RESULTS`` from the table's methods, and
+    one from each extra method installed here for a selection that size (Local's on plain surroundings on top)."""
+    return RESULTS + len(extras(share, available))
+
+
+def greyed(method: str) -> bool:
+    """Whether ``method`` is shown its selection as flat grey, which it may leave in the picture
+    (``removal_check.guide_left``)."""
+    return method in FAMILIES["ideogram"]
+
+
 def steps(share: float, available) -> list[tuple[str, int]]:
-    """Installed methods to try in order for a selection covering ``share`` (0..1) of the picture,
+    """Installed methods to try in order for a selection covering ``share`` (0..1) of the picture, each with the
+    number of its variations that count as results: the table's, with the extra methods after the table's first."""
+    found = _table_steps(share, available)
+    added = [(method, 1) for method in extras(share, available) if all(method != seen for seen, _count in found)]
+    return [*found[:1], *added, *found[1:]]
+
+
+def _table_steps(share: float, available) -> list[tuple[str, int]]:
+    """The methods ``removal_table`` rates for a selection covering ``share`` that are installed here, in its order,
     each with the number of its variations that count as results."""
     order = next((order for below, order in removal_table.SIZES if share < below), removal_table.SIZES[-1][1])
     found = []
@@ -89,10 +142,10 @@ def first_method(available, share: float | None = None) -> str | None:
     if share is not None:
         return next(iter(rated(share, available)), None)
     sizes = _sizes()
-    if any(sum(count for _method, count in steps(size, available)) < RESULTS for size in sizes):
+    if any(sum(count for _method, count in _table_steps(size, available)) < RESULTS for size in sizes):
         return None
     middle = sizes[len(sizes) // 2]
-    return steps(middle, available)[0][0]
+    return _table_steps(middle, available)[0][0]
 
 
 def _sizes() -> list[float]:
@@ -110,7 +163,7 @@ def made(share: float, available) -> tuple[list[str], int]:
     how many repairs they make: at most ``RESULTS``, with Local's on plain surroundings on top. The later methods in
     ``rated`` stand in only for one that fails or leaves the object."""
     methods, count = [], 0
-    for method, variations in steps(share, available):
+    for method, variations in _table_steps(share, available):  # an extra method's repair comes on top
         if count >= RESULTS:
             break
         if method != TEXTURE_REMOVAL:
@@ -150,6 +203,11 @@ def percent(share: float) -> str:
 
 
 def tip(available, older: str = "") -> str:
+    """Automatic's advice on this engine (``_table_tip``), and from which size an extra method's repair is shown."""
+    return _table_tip(available, older) + extra_note(available)
+
+
+def _table_tip(available, older: str = "") -> str:
     """Automatic's advice on this engine: ``TIP`` where it makes ``RESULTS`` repairs for a selection of any size, else
     what it makes for each size. The panel knows only a selection's bounds, and the removal plans for the selection
     itself, which a thin or round object covers less of and the shadow taken along more, so the advice names every

@@ -22,7 +22,8 @@ from openfill.sources import Source, new_source, sources
 
 from .comfy_connection import ensure_connection
 
-MODES = ("select", "edit", "remove")
+# The modes with an engine of their own under Multi-engine, in the order of the mode row.
+MODES = ("generate", "select", "edit", "remove")
 SHARED = "shared"
 HELPER = "selection-helper"
 MANAGED = "managed"
@@ -31,8 +32,9 @@ MANAGED = "managed"
 def mode_for(tool, removing=False):
     if removing or tool == "remove":
         return "remove"
-    # Generate makes its picture with the Edit route's engine: the same models, asked without a picture.
-    if tool in ("fill", "expand", "txt2img", "generate", "edit"):
+    if tool == "generate":
+        return tool
+    if tool in ("fill", "expand", "txt2img", "edit"):
         return "edit"
     if tool == "select":
         return tool
@@ -166,11 +168,12 @@ class EngineRoutes:
         if self.path.is_file():
             try:
                 saved = json.loads(self.path.read_text(encoding="utf-8-sig"))
-                self._validate(saved["enabled"], saved["routes"])
+                routes = self._with_generate(saved["routes"])
+                self._validate(saved["enabled"], routes)
                 shared = saved.get("shared", MANAGED)
                 if shared != MANAGED and shared not in self.sources:
                     raise ValueError("The saved shared server is unknown.")
-                self.enabled, self.routes, self.managed_shared = saved["enabled"], saved["routes"], shared
+                self.enabled, self.routes, self.managed_shared = saved["enabled"], routes, shared
             except (KeyError, ValueError, TypeError, OSError) as err:
                 base.log.warning("Could not read engine assignments: %s", err)
 
@@ -215,9 +218,16 @@ class EngineRoutes:
             return Source(HELPER, "Local WeVisOne", f"http://127.0.0.1:{port}")
         return self.sources.get(key) or custom_source(key)
 
+    @staticmethod
+    def _with_generate(routes):
+        """Assignments saved before Generate had an engine of its own: it ran on Edit's, and goes on doing so."""
+        if isinstance(routes, dict) and "generate" not in routes and "edit" in routes:
+            return {"generate": routes["edit"], **routes}
+        return routes
+
     def _validate(self, enabled, routes):
         if type(enabled) is not bool or not isinstance(routes, dict) or set(routes) != set(MODES):
-            raise ValueError("Choose one engine for each of Select, Edit and Remove.")
+            raise ValueError("Choose one engine for each of Generate, Select, Edit and Remove.")
         for mode, key in routes.items():
             if not isinstance(key, str):
                 raise ValueError("Choose an engine or enter its ComfyUI URL.")
@@ -225,6 +235,7 @@ class EngineRoutes:
 
     def save(self, enabled, routes):
         with self.lock:
+            routes = self._with_generate(routes)
             self._validate(enabled, routes)
             cleaned = {}
             for mode, key in routes.items():

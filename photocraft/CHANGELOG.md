@@ -5,6 +5,22 @@ All notable changes to OpenFill for PhotoCraft are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Ideogram 4.6 Dev joins Generate and Remove, and Generate gets a server of its own under Multi-engine. The ratings named here come from independent AI raters who saw the results shuffled together without knowing which method made which.
+
+### Generate
+
+- **Ideogram 4.6 Dev is a model choice in Generate**, for lettering, logos, posters and layouts. In tests it printed the requested words in 14 of 14 pictures and kept closest to the hex colours a description named. Each of its two versions is listed by itself where the server has its file: **INT8** (9.6 GB, for cards from 24 GB) and **BF16** (full precision, 18.6 GB, for cards with 48 GB or more). They draw the same picture; BF16 has slightly cleaner fine detail and, depending on the card, takes the same time or about twice as long. Each is listed again as **Magic prompt** where the server has that LoRA: the description is first rewritten into the long caption the model was trained on, which gives fuller layouts, takes 15 s or more longer and adds things that were not asked for. It draws at 1 to 4 megapixels in 12 steps and takes no negative prompt. A server needs ComfyUI 0.48.0 or newer to be offered it. Its licence allows commercial use only under US$1M annual revenue. The README lists its files.
+- **Generate has its own server under Multi-engine.** The Engine section's Multi-engine choices now start with Generate, beside Select, Edit and Remove, in the OpenFill panel and the browser view. Generate lists the models of the server chosen for it and runs there. Assignments saved before this keep Generate on Edit's server until you change it; Create, in Edit, still follows Edit.
+
+### Remove
+
+- **Ideogram 4.6 Dev is a removal method, and Automatic shows its repair as a third from 1% of the picture.** On a server that has it, Automatic tries it after the first method rated for the selection's size and shows its repair beside the usual two (FLUX 3, Ideogram, RORem on a server with all three). Under 1% nothing changes. It was tested on 129 removals and rated by a blind panel of AI raters: with FLUX 3's and RORem's repairs it gave a good one on 15 of 27 pictures kept back for the test, against 8 for those two alone. It is added rather than put in another method's place. It is also in Remove's **Method** list; the Magic prompt entries stay in Generate.
+- **A repair that kept the selection's grey is dropped.** The model is shown the selection as flat grey and asked for the background; on 4 of the 129 test removals it left the grey in the picture, which the check for an object left in place does not see. Automatic now finds such a repair (15% or more of the selection still flat mid grey, where the surroundings are not that grey themselves), does not show it, says "Ideogram left the selection grey" and goes on to the next method. The check found those four and none of the other 125.
+- The removal runs at up to 4 megapixels in 12 steps, and Automatic uses the smaller INT8 model where a server has both: full precision made the same pictures in one and a half times the time or more. A server is offered the method only where its ComfyUI has the nodes the removal graph uses.
+- The advice under **Kind of removal** says from which size Ideogram's repair is added.
+
 ## [0.29.0] - 2026-12-09
 
 This release adds Generate, a mode that makes a picture from a description alone, and stops PhotoCraft's save notices from appearing while you work on layers with Select open.

@@ -8,6 +8,7 @@ from openfill import workflow
 from openfill.backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
+    IDEOGRAM46_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
     MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
@@ -46,6 +47,9 @@ H3 = spec(H3_IMAGE_EDIT_TEMPLATE, "h3_image")
 KLEIN = spec(FLUX3_KLEIN_EDIT_TEMPLATE, "flux3_klein", "FLUX-3-Image-Klein\\flux3-image-klein-nvfp4.safetensors")
 MOSS = spec(MOSS_IMAGE_TEMPLATE, "moss_image", "MOSS-Image\\moss_image_sft_bf16.safetensors")
 SDXL = ModelSpec(arch="sdxl", template="sdxl_edit", checkpoint="SDXL V1\\base.safetensors")
+IDEOGRAM = spec(IDEOGRAM46_TEMPLATE, "ideogram46", "ideogram_4.6_int8_convrot.safetensors")
+MAGIC_LORA = "Ideogram\\qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+IDEOGRAM_MAGIC = replace(IDEOGRAM, lora=MAGIC_LORA)
 SERVER_MODELS = {
     "fibo": FIBO,
     "qwen": QWEN,
@@ -54,6 +58,8 @@ SERVER_MODELS = {
     "klein": KLEIN,
     "moss": MOSS,
     "sdxl": SDXL,
+    "ideogram": IDEOGRAM,
+    "ideogram-magic": IDEOGRAM_MAGIC,
 }
 
 
@@ -258,6 +264,118 @@ class MossTests(unittest.TestCase):
         self.assertEqual(graph(MOSS, negative="text")["prompt_negative"]["inputs"]["text"], "text")
 
 
+# What the app asks of Ideogram 4.6 (App.sampling).
+IDEOGRAM_RECIPE = {"steps": 12, "cfg": 1.0, "sampler": "euler", "scheduler": "simple"}
+
+
+class IdeogramTests(unittest.TestCase):
+    def test_the_prompt_as_written_is_sampled_without_guidance_on_the_models_own_schedule(self):
+        g = graph(IDEOGRAM, 1216, 832, batch=2, **IDEOGRAM_RECIPE)
+        self.assertEqual(
+            g["clip"]["inputs"], {"clip_name": "encoder.safetensors", "type": "ideogram4", "device": "default"}
+        )
+        self.assertFalse({"LoraLoader", "Ideogram46MagicPrompt", "KSampler", "ConditioningZeroOut"} & set(kinds(g)))
+        self.assertEqual(g["prompt_positive"]["inputs"], {"clip": ["clip", 0], "text": PROMPT})
+        self.assertEqual(kinds(g).count("CLIPTextEncode"), 1)  # no negative prompt: there is no guidance to use it
+        self.assertEqual(
+            g["latent"],
+            {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": 1216, "height": 832, "batch_size": 2}},
+        )
+        self.assertEqual(
+            g["sigmas"],
+            {
+                "class_type": "Ideogram4Scheduler",
+                "inputs": {"steps": 12, "width": 1216, "height": 832, "mu": 1.25, "std": 2.25, "alpha": 0.25},
+            },
+        )
+        self.assertEqual(g["sampler_select"]["inputs"], {"sampler_name": "euler"})
+        self.assertEqual(g["noise"]["inputs"], {"noise_seed": 42})
+        self.assertEqual(
+            g["guider"],
+            {"class_type": "BasicGuider", "inputs": {"model": ["unet", 0], "conditioning": ["prompt_positive", 0]}},
+        )
+        self.assertEqual(
+            g["sampler"],
+            {
+                "class_type": "SamplerCustomAdvanced",
+                "inputs": {
+                    "noise": ["noise", 0],
+                    "guider": ["guider", 0],
+                    "sampler": ["sampler_select", 0],
+                    "sigmas": ["sigmas", 0],
+                    "latent_image": ["latent", 0],
+                },
+            },
+        )
+        self.assertEqual(g["decode"]["inputs"], {"samples": ["sampler", 0], "vae": ["vae", 0]})
+        self.assertEqual(total_steps(g), 12)  # what the progress bar counts
+
+    def test_the_magic_prompt_rewrites_with_the_lora_and_the_caption_is_encoded_without_it(self):
+        g = graph(IDEOGRAM_MAGIC, 1024, 1024, **IDEOGRAM_RECIPE)
+        self.assertEqual(
+            g["magic_lora"],
+            {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": ["unet", 0],
+                    "clip": ["clip", 0],
+                    "lora_name": MAGIC_LORA,
+                    "strength_model": 0.0,
+                    "strength_clip": 1.0,
+                },
+            },
+        )
+        self.assertEqual(
+            g["magic"],
+            {
+                "class_type": "Ideogram46MagicPrompt",
+                "inputs": {
+                    "clip": ["magic_lora", 1],
+                    "prompt": PROMPT,
+                    "width": 1024,
+                    "height": 1024,
+                    "seed": 42,
+                    "max_length": 8192,
+                    "temperature": 0.7,
+                    "top_k": 20,
+                    "top_p": 0.8,
+                },
+            },
+        )
+        self.assertEqual(g["prompt_positive"]["inputs"], {"clip": ["clip", 0], "text": ["magic", 0]})
+        self.assertEqual(g["guider"]["inputs"]["model"], ["unet", 0])  # the LoRA never touches the picture model
+        plain = graph(IDEOGRAM, 1024, 1024, **IDEOGRAM_RECIPE)
+        self.assertEqual(
+            {name: node for name, node in g.items() if name not in ("magic_lora", "magic", "prompt_positive")},
+            {name: node for name, node in plain.items() if name != "prompt_positive"},
+        )
+        self.assertEqual(total_steps(g), 12)
+
+    def test_a_negative_prompt_changes_nothing(self):
+        self.assertEqual(graph(IDEOGRAM, negative="blurry", **IDEOGRAM_RECIPE), graph(IDEOGRAM, **IDEOGRAM_RECIPE))
+
+    def test_the_app_runs_it_with_the_published_recipe_whatever_the_settings_say(self):
+        from types import SimpleNamespace
+
+        from openfill.app import App
+
+        app = SimpleNamespace(
+            settings=SimpleNamespace(steps=20, cfg=7.0, sampler="dpmpp_2m", scheduler="karras", denoise=0.6)
+        )
+        for model in (IDEOGRAM, IDEOGRAM_MAGIC):
+            sampling = App.sampling(app, model, 3, 42, 1.0)
+            self.assertEqual(
+                (sampling.steps, sampling.cfg, sampling.sampler, sampling.denoise, sampling.batch),
+                (workflow.IDEOGRAM46_STEPS, 1.0, "euler", 1.0, 3),
+            )
+        self.assertEqual(workflow.IDEOGRAM46_STEPS, 12)
+
+    def test_a_cold_start_gets_the_long_timeout_of_the_large_models(self):
+        from openfill.backends.comfy import SLOW_ARCHS
+
+        self.assertIn(IDEOGRAM.arch, SLOW_ARCHS)
+
+
 class SdxlTests(unittest.TestCase):
     def test_an_ordinary_server_checkpoint_uses_the_checkpoint_graph(self):
         g = graph(SDXL, 1280, 832, steps=25, cfg=6.0, sampler="dpmpp_2m", scheduler="karras", batch=2)
@@ -268,7 +386,17 @@ class SdxlTests(unittest.TestCase):
 
 class SizeTests(unittest.TestCase):
     def test_each_family_keeps_the_boxs_shape_at_its_own_area_and_step(self):
-        steps = {"fibo": 16, "qwen": 32, "lightning": 32, "h3": 32, "klein": 16, "moss": 16, "sdxl": 64}
+        steps = {
+            "fibo": 16,
+            "qwen": 32,
+            "lightning": 32,
+            "h3": 32,
+            "klein": 16,
+            "moss": 16,
+            "sdxl": 64,
+            "ideogram": 32,
+            "ideogram-magic": 32,
+        }
         for name, model in SERVER_MODELS.items():
             for box in ((1024, 1024), (4000, 3000), (300, 200), (900, 1600), (64, 64)):
                 with self.subTest(model=name, box=box):
@@ -289,6 +417,12 @@ class SizeTests(unittest.TestCase):
         self.assertEqual(txt2img_size(KLEIN, 1536, 1536), (1536, 1536))  # the box itself between 1 and 4 MP
         self.assertEqual(txt2img_size(KLEIN, 6000, 6000), (2048, 2048))
         self.assertEqual(txt2img_size(MOSS, 3000, 3000), (1024, 1024))
+        self.assertEqual(txt2img_size(IDEOGRAM, 500, 500), (1024, 1024))
+        self.assertEqual(txt2img_size(IDEOGRAM, 1536, 1536), (1536, 1536))  # the box itself between 1 and 4 MP
+        self.assertEqual(txt2img_size(IDEOGRAM, 6000, 6000), (2048, 2048))
+        self.assertEqual(txt2img_size(IDEOGRAM_MAGIC, 4000, 3000), (2368, 1760))  # a 4:3 canvas, at 4 megapixels
+        off_step = txt2img_size(IDEOGRAM, 1040, 1008)  # multiples of 16: its step is 32
+        self.assertEqual((off_step[0] % 32, off_step[1] % 32), (0, 0))
         self.assertEqual(txt2img_size(SDXL, 3000, 2000), (1280, 832))
 
     def test_a_box_the_model_can_draw_is_drawn_as_it_is(self):

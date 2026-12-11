@@ -313,7 +313,8 @@ class Service:
             key = snapshot.get("selectionKey") or ""
             existing = app.settings.remote_fibo
             managed = None if existing else next((i for i in ("lama-big", "mat-places512") if i in available), None)
-            tip = removal_plan.TIP if share is None else removal_plan.tip(set(available), _older_name(app, available))
+            tip = (removal_plan.TIP + removal_plan.extra_note(set(available)) if share is None
+                   else removal_plan.tip(set(available), _older_name(app, available)))
             return {
                 "status": "ready" if key else "empty",
                 "key": key,
@@ -995,9 +996,10 @@ class Service:
 
     def _remove_auto(self, image: PCImage, app, seed: int, variations: int) -> list:
         """Two repairs from the methods that rated best for a selection this size, or as many as the ones installed
-        here make. A repair that leaves the object in place, or a method that fails, gives way to the next one. Nothing
+        here make, and one more from an extra method tried for it (``removal_plan.EXTRAS``). A repair that leaves the
+        object in place or kept the grey it was shown the selection in, or a method that fails, gives way to the next one. Nothing
         reaches the document until every repair is staged, so each method sees the original picture."""
-        from .removal_check import object_remains
+        from .removal_check import guide_left, object_remains
 
         visible, selection = self.bridge._snapshot(image)
         if selection is None or selection.getbbox() is None:
@@ -1018,7 +1020,8 @@ class Service:
             return layers
         plan = removal_plan.steps(share, available)
         told = removal_plan.size_notice(share, available)   # fewer repairs than a selection of another size gets
-        wanted = max(removal_plan.RESULTS, variations)
+        wanted = max(removal_plan.results(share, available), variations)
+        discarded: list[PCLayer] = []   # repairs that kept the guide's grey: never shown, not even as a last resort
         # What the progress line counts: no more repairs than the methods installed for this size can make.
         planned = min(wanted, sum(count for _method, count in plan))
         kept: list[PCLayer] = []
@@ -1063,8 +1066,14 @@ class Service:
             if left:
                 notes.append(f"{label} left the object in place. {LAST_METHOD}" if last
                              else f"{label} left the object in place, so Automatic went on to the next method.")
+            grey = [layer for layer in staged if layer not in left and removal_plan.greyed(method)
+                    and guide_left(visible, selection, layer)]
+            if grey:
+                notes.append(f"{label} left the selection grey. {LAST_METHOD}" if last
+                             else f"{label} left the selection grey, so Automatic went on to the next method.")
+            discarded.extend(grey)
             doubtful.extend(left)
-            kept.extend(layer for layer in staged if layer not in left)
+            kept.extend(layer for layer in staged if layer not in left and layer not in grey)
         if not kept and doubtful and not smooth:
             kept = doubtful[:wanted]
             notes.append("Every method left part of the object. Try a wider selection, or pick a Method.")
@@ -1074,7 +1083,8 @@ class Service:
             raise failure or RuntimeError("No removal method made a repair. Choose a Method and try again.")
         for note in [told, *notes] if told else notes:
             self._notice(note)
-        image.layers = [layer for layer in image.layers if layer in kept or layer not in doubtful]
+        image.layers = [layer for layer in image.layers
+                        if layer in kept or (layer not in doubtful and layer not in discarded)]
         for index, layer in enumerate(kept):
             layer.name = "Object Removal" if len(kept) == 1 else f"Object Removal ({index + 1})"
             layer.visible = index == 0

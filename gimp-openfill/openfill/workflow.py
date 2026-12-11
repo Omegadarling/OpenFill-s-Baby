@@ -24,6 +24,7 @@ from functools import lru_cache
 from .backend import (
     FLUX3_KLEIN_EDIT_TEMPLATE,
     H3_IMAGE_EDIT_TEMPLATE,
+    IDEOGRAM46_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
     MOSS_IMAGE_TEMPLATE,
     QWEN21_EDIT_TEMPLATE,
@@ -1178,6 +1179,7 @@ SELECTION_EDIT_TEMPLATES = (
     H3_IMAGE_EDIT_TEMPLATE,
     MOSS_ANYPAINT_TEMPLATE,
     FLUX3_KLEIN_EDIT_TEMPLATE,
+    IDEOGRAM46_TEMPLATE,
     *SDXL_EDIT_TEMPLATES,
 )
 # Every template that runs on a server other work may share: its jobs wait their turn in the queue.
@@ -1683,6 +1685,145 @@ def build_flux3_klein_edit(
     return g.to_dict()
 
 
+# ---- Ideogram 4.6 Dev object removal ---------------------------------------------------------------------------------
+# The published edit graph (ComfyUI's image_ideogram_4_6_image_edit) with the selection shown the way FLUX 3 is shown
+# it: the crop goes in as a reference latent (ReferenceMultiLatent, keep resolution) with the selection painted flat mid
+# grey, and the instruction names the grey area. On 129 rated removals (2026-12-10) this recipe never left the object
+# in place; sampling from the picture's own latent with a noise mask, and a caption with the selection's box, rated
+# lower. Ideogram46Snapback is not used: outside the selection the original is composited back as for every model.
+# On 4 of the 129 the model kept the grey instead of painting background: ``removal_check.guide_left`` finds those.
+IDEOGRAM46_REMOVAL_PROMPT = "Remove the selected object and show the background behind it."  # what the app asks with
+IDEOGRAM46_REMOVAL_TEXT = (
+    "Remove the object in the gray selected area. Continue the surrounding background, matching its texture, "
+    "lighting, perspective and edges, and leave no trace of the removed object."
+)
+IDEOGRAM46_REMOVAL_MEGAPIXELS, IDEOGRAM46_REMOVAL_MAX_MEGAPIXELS = 4.0, 4.5
+IDEOGRAM46_GUIDE_GREY = 0x808080  # removal_check.GUIDE_GREY is this grey's level
+
+
+def ideogram46_removal_size(width: int, height: int) -> tuple[int, int]:
+    """The size a removal's crop is sampled at: at most 4 megapixels on the 32 px grid the model's references use; a
+    short side under 768 is raised as far as 4.5 megapixels allow."""
+    target = IDEOGRAM46_REMOVAL_MEGAPIXELS
+    scale = min(1.0, math.sqrt(target * 1_000_000 / (width * height)))
+    scale = max(scale, 768 / min(width, height))
+    scale = min(scale, math.sqrt(max(target, IDEOGRAM46_REMOVAL_MAX_MEGAPIXELS) * 1_000_000 / (width * height)))
+    return max(32, round(width * scale / 32) * 32), max(32, round(height * scale / 32) * 32)
+
+
+def build_ideogram46_removal(
+    req: InpaintRequest,
+    image_ref: str,
+    mask_ref: str,
+    seed: int,
+    caps: Capabilities,
+    filename_prefix: str = "openfill/ideogram46",
+    *,
+    reference_refs: tuple[str, ...] = (),
+) -> dict:
+    """Ideogram 4.6 object removal. The crop with the selection greyed is the model's reference; the result is
+    composited over the original exterior once through the hard selection, and PhotoCraft applies the soft alpha."""
+    if req.mode != "fill" or req.prompt != IDEOGRAM46_REMOVAL_PROMPT:
+        raise ValueError("Ideogram 4.6 removes a selected object here; use it from Remove")
+    if not all((req.model.unet, req.model.clip1, req.model.vae)):
+        raise ValueError("Ideogram 4.6 needs its diffusion model, Qwen3-VL text encoder and FLUX.2 VAE")
+    if reference_refs:
+        raise ValueError("Ideogram 4.6 removal takes no reference images")
+    width, height = ideogram46_removal_size(req.width, req.height)
+    aligned = replace(req, work_width=width, work_height=height, color_match=0.0)
+    g = Graph()
+    g.add("unet", "UNETLoader", unet_name=req.model.unet, weight_dtype="default")
+    g.add("clip", "CLIPLoader", clip_name=req.model.clip1, type="ideogram4", device="default")
+    g.add("vae", "VAELoader", vae_name=req.model.vae)
+    g.add("load_image", "LoadImage", image=image_ref)
+    g.add("load_mask", "LoadImage", image=mask_ref)
+    image = g.out("load_image")
+    if aligned.needs_scaling:
+        image = _scale_image(g, "image_scale", image, width, height)
+    g.add("selection_mask", "ImageToMask", image=g.out("load_mask"), channel="red")
+    g.add("selection_support", "ThresholdMask", mask=g.out("selection_mask"), value=0.0)
+    guide_mask = g.out("selection_support")
+    if aligned.needs_scaling:
+        g.add("guide_mask_image", "MaskToImage", mask=guide_mask)
+        g.add(
+            "guide_mask_scale",
+            "ImageScale",
+            image=g.out("guide_mask_image"),
+            upscale_method="nearest-exact",
+            width=width,
+            height=height,
+            crop="disabled",
+        )
+        g.add("guide_mask", "ImageToMask", image=g.out("guide_mask_scale"), channel="red")
+        guide_mask = g.out("guide_mask")
+    g.add("guide_gray", "EmptyImage", width=width, height=height, batch_size=1, color=IDEOGRAM46_GUIDE_GREY)
+    g.add(
+        "selection_guide",
+        "ImageCompositeMasked",
+        destination=image,
+        source=g.out("guide_gray"),
+        x=0,
+        y=0,
+        resize_source=False,
+        mask=guide_mask,
+    )
+    g.add("prompt_positive", "CLIPTextEncode", clip=g.out("clip"), text=IDEOGRAM46_REMOVAL_TEXT)
+    g.add(
+        "reference",
+        "ReferenceMultiLatent",
+        positive=g.out("prompt_positive"),
+        vae=g.out("vae"),
+        resolution="keep resolution",
+        **{"images.image0": g.out("selection_guide")},
+    )
+    sampler_latent = g.out("reference", 2)
+    batch = max(1, int(req.sampling.batch))
+    if batch > 1:
+        g.add("latent_batch", "RepeatLatentBatch", samples=sampler_latent, amount=batch)
+        sampler_latent = g.out("latent_batch")
+    g.add(
+        "sigmas",
+        "Ideogram4Scheduler",
+        steps=int(req.sampling.steps),
+        width=width,
+        height=height,
+        mu=IDEOGRAM46_MU,
+        std=IDEOGRAM46_STD,
+        alpha=IDEOGRAM46_ALPHA,
+    )
+    g.add("sampler_select", "KSamplerSelect", sampler_name="euler")
+    g.add("noise", "RandomNoise", noise_seed=int(seed))
+    g.add("guider", "BasicGuider", model=g.out("unet"), conditioning=g.out("reference", 0))
+    g.add(
+        "sampler",
+        "SamplerCustomAdvanced",
+        noise=g.out("noise"),
+        guider=g.out("guider"),
+        sampler=g.out("sampler_select"),
+        sigmas=g.out("sigmas"),
+        latent_image=sampler_latent,
+    )
+    g.add("decode", "VAEDecode", samples=g.out("sampler"), vae=g.out("vae"))
+    _finish(g, aligned, g.out("decode"), g.out("selection_mask"), caps, filename_prefix)
+    generated = g.nodes[OUTPUT_NODE]["inputs"]["images"]
+    destination = g.out("load_image")
+    if batch > 1:
+        g.add("source_batch", "RepeatImageBatch", image=destination, amount=batch)
+        destination = g.out("source_batch")
+    g.add(
+        "selection_composite",
+        "ImageCompositeMasked",
+        destination=destination,
+        source=generated,
+        x=0,
+        y=0,
+        resize_source=False,
+        mask=g.out("selection_support"),
+    )
+    g.nodes[OUTPUT_NODE]["inputs"]["images"] = g.out("selection_composite")
+    return g.to_dict()
+
+
 # The prompts erase-trained models run with (positive, negative). RORem's authors found
 # content-free quality words help; the FLUX Fill removal LoRA needs no prompt.
 ERASER_PROMPTS = {
@@ -1907,6 +2048,7 @@ BUILDERS = {
     "sdxl_inpaint_edit": build_sdxl_edit,
     "fibo2_edit": build_fibo2_edit,
     FLUX3_KLEIN_EDIT_TEMPLATE: build_flux3_klein_edit,
+    IDEOGRAM46_TEMPLATE: build_ideogram46_removal,  # Remove only; Generate has its own builder
     "inpaint_model": build_removal,
     "sdxl_eraser": build_inpaint,
     "flux_eraser": build_inpaint,
@@ -1945,8 +2087,9 @@ def build_fill(
 # Text to image on a server's own models -------------------------------------------------
 #
 # Each graph is the model's published text-to-image workflow (ComfyUI's templates
-# image_flux3_klein_distilled_t2i, image_qwen_image_2_1_t2i, image_minimax_h3_image_t2i and
-# image_moss_image_t2i; FIBO 2.0 as its node documents it, with no picture attached). None loads
+# image_flux3_klein_distilled_t2i, image_qwen_image_2_1_t2i, image_minimax_h3_image_t2i,
+# image_moss_image_t2i and image_ideogram_4_6_text_to_image; FIBO 2.0 as its node documents it, with no
+# picture attached). None loads
 # a picture: the document is not part of the request.
 
 TXT2IMG_MAX_RATIO = 4.0  # a thinner box is generated at 4:1 and stretched to fit
@@ -1959,6 +2102,12 @@ MOSS_IMAGE_NEGATIVE = "nsfw, worst quality, bad anatomy, watermark, jpeg artifac
 # Skip-layer guidance on single block 22 for the first half of sampling, as the template sets it.
 MOSS_IMAGE_SKIP_LAYER, MOSS_IMAGE_SKIP_END = "22", 0.5
 SDXL_TXT2IMG_AREA = 1024 * 1024
+# Ideogram 4.6: 12 Euler steps on the model's own schedule, without guidance, as its template sets them. The
+# template's default is 2 megapixels and its notes say lettering stays crisp at 4.
+IDEOGRAM46_STEPS, IDEOGRAM46_MU, IDEOGRAM46_STD, IDEOGRAM46_ALPHA = 12, 1.25, 2.25, 0.25
+IDEOGRAM46_MIN_AREA, IDEOGRAM46_MAX_AREA = 1024 * 1024, 2048 * 2048
+# The magic prompt's sampling settings, also the template's.
+IDEOGRAM46_MAGIC = {"max_length": 8192, "temperature": 0.7, "top_k": 20, "top_p": 0.8}
 
 
 def _area_size(wide: float, high: float, area: float, multiple: int) -> tuple[int, int]:
@@ -1995,6 +2144,7 @@ TXT2IMG_SIZES = {
     ),
     FLUX3_KLEIN_EDIT_TEMPLATE: Txt2ImgSize(1024 * 1024, FLUX3_KLEIN_TXT2IMG_MAX_AREA, 16),
     MOSS_IMAGE_TEMPLATE: Txt2ImgSize(MOSS_IMAGE_AREA, MOSS_IMAGE_AREA, 16),
+    IDEOGRAM46_TEMPLATE: Txt2ImgSize(IDEOGRAM46_MIN_AREA, IDEOGRAM46_MAX_AREA, 32),
     "sdxl_edit": Txt2ImgSize(SDXL_TXT2IMG_AREA, SDXL_TXT2IMG_AREA, 64),
 }
 
@@ -2224,12 +2374,70 @@ def build_moss_image_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: st
     return _txt2img_finish(g, g.out("sampler"), filename_prefix)
 
 
+def build_ideogram46_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
+    """Ideogram 4.6 from a prompt alone: text conditioning on an empty FLUX.2 latent, sampled without guidance on
+    the model's own schedule. A model that carries the magic prompt LoRA first has the text encoder, with that
+    LoRA, rewrite the prompt into the caption the model was trained on; the caption is then encoded by the text
+    encoder without the LoRA. The model takes no negative prompt."""
+    g = Graph()
+    _txt2img_loaders(g, req, "Ideogram 4.6", "ideogram4", device="default")
+    width, height = int(req.width), int(req.height)
+    text: str | list = req.prompt
+    if req.model.lora:
+        g.add(
+            "magic_lora",
+            "LoraLoader",
+            model=g.out("unet"),
+            clip=g.out("clip"),
+            lora_name=req.model.lora,
+            strength_model=0.0,
+            strength_clip=1.0,
+        )
+        g.add(
+            "magic",
+            "Ideogram46MagicPrompt",
+            clip=g.out("magic_lora", 1),
+            prompt=req.prompt,
+            width=width,
+            height=height,
+            seed=int(seed),
+            **IDEOGRAM46_MAGIC,
+        )
+        text = g.out("magic")
+    g.add("prompt_positive", "CLIPTextEncode", clip=g.out("clip"), text=text)
+    g.add("latent", "EmptyFlux2LatentImage", width=width, height=height, batch_size=_txt2img_batch(req))
+    g.add(
+        "sigmas",
+        "Ideogram4Scheduler",
+        steps=int(req.sampling.steps),
+        width=width,
+        height=height,
+        mu=IDEOGRAM46_MU,
+        std=IDEOGRAM46_STD,
+        alpha=IDEOGRAM46_ALPHA,
+    )
+    g.add("sampler_select", "KSamplerSelect", sampler_name="euler")
+    g.add("noise", "RandomNoise", noise_seed=int(seed))
+    g.add("guider", "BasicGuider", model=g.out("unet"), conditioning=g.out("prompt_positive"))
+    g.add(
+        "sampler",
+        "SamplerCustomAdvanced",
+        noise=g.out("noise"),
+        guider=g.out("guider"),
+        sampler=g.out("sampler_select"),
+        sigmas=g.out("sigmas"),
+        latent_image=g.out("latent"),
+    )
+    return _txt2img_finish(g, g.out("sampler"), filename_prefix)
+
+
 TXT2IMG_BUILDERS = {
     "fibo2_edit": build_fibo2_txt2img,
     QWEN21_EDIT_TEMPLATE: build_qwen21_txt2img,
     H3_IMAGE_EDIT_TEMPLATE: build_h3_image_txt2img,
     FLUX3_KLEIN_EDIT_TEMPLATE: build_flux3_klein_txt2img,
     MOSS_IMAGE_TEMPLATE: build_moss_image_txt2img,
+    IDEOGRAM46_TEMPLATE: build_ideogram46_txt2img,
 }
 # Models that only repaint a picture they are given: there is nothing for them to start from.
 NO_TXT2IMG_TEMPLATES = (
@@ -2296,6 +2504,8 @@ def total_steps(graph: dict) -> int:
             sigmas = graph.get(link[0], {}) if link else {}
             if sigmas.get("class_type") == "ManualSigmas":
                 steps += len(sigmas["inputs"]["sigmas"].split(",")) - 1
+            elif sigmas.get("class_type") == "Ideogram4Scheduler":
+                steps += int(sigmas["inputs"].get("steps", 0))
     return steps
 
 

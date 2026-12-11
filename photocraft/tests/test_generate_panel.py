@@ -185,6 +185,23 @@ class GeneratePanelTests(unittest.TestCase):
         bar.select_tab("generate")
         self.assertEqual(bar._model(), MOSS_IMAGE_ID)  # the saved pick, while the engine offers it
 
+    def test_multi_engine_gives_generate_an_engine_of_its_own(self):
+        assignments = self.bar.settings_view.engine.assignments
+        self.assertEqual(list(assignments.pickers), ["generate", "select", "edit", "remove"])
+        self.assertTrue(ui.tip_of(assignments.pickers["generate"]).startswith(tips.CONTROLS["engine.generate"]))
+        routes = self.service.routes
+        assignments.save(True, "generate", "http://localhost:19903")
+        self.assertEqual(routes.describe()["routes"]["generate"], "http://localhost:19903")
+        self.assertEqual(routes.app_for("generate").server.url(), "http://localhost:19903")
+        self.assertIs(routes.app_for("fill"), self.service.app)  # Edit stays on the shared engine
+        assignments.refresh()
+        self.assertEqual(assignments.pickers["generate"].get(), "localhost:19903")
+        self.assertTrue(assignments.pickers["edit"].get().startswith("Shared"))
+        self.bar.select_tab("generate")
+        self.assertEqual(self.bar.refresher.mode, "generate")  # the panel lists that engine's models
+        self.bar.select_tab("fill")
+        self.assertEqual(self.bar.refresher.mode, "edit")
+
     def test_no_text_to_image_model_shows_no_models_and_disables_go(self):
         bar = self.bar
         self.facts["models"].pop("txt2img")

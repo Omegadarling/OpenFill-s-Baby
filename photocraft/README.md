@@ -28,9 +28,9 @@ Choose **Generate**, the first mode in the row, describe the picture and click *
 
 Several variations all go in as layers with the first one showing; show another in PhotoCraft's Layers panel. There is no picker as in Edit. A layer moved, a selection drawn or another change to the document while the picture is being made stops the result.
 
-Generate lists the models that can start from a description. On an existing ComfyUI server these are FLUX 3 Image Klein, Qwen Image 2.1 (full and Lightning), MiniMax H3 Image, FIBO 2.0 and [MOSS Image](#moss-image), as far as the server has them, and any 4-channel [SDXL](#sdxl) checkpoint a custom build has registered (the public registry starts empty). On the managed engine they are the installed SD 1.5 and SDXL models that Create uses. Generate runs on the server chosen for Edit and starts on FLUX 3 Image Klein where the server has it. The panel remembers the model you pick, apart from Edit's; the browser view keeps it until the page is reloaded.
+Generate lists the models that can start from a description. On an existing ComfyUI server these are FLUX 3 Image Klein, Qwen Image 2.1 (full and Lightning), MiniMax H3 Image, FIBO 2.0, [MOSS Image](#moss-image) and [Ideogram 4.6 Dev](#ideogram-46-dev), as far as the server has them, and any 4-channel [SDXL](#sdxl) checkpoint a custom build has registered (the public registry starts empty). On the managed engine they are the installed SD 1.5 and SDXL models that Create uses. Generate runs on the shared server, or with [Multi-engine](#use-a-different-engine-for-each-mode) on the server chosen for Generate, and starts on FLUX 3 Image Klein where the server has it. The panel remembers the model you pick, apart from Edit's; the browser view keeps it until the page is reloaded.
 
-A server's model draws at the size it was made for, in the layer's proportions: about 1 megapixel for FIBO, MOSS Image and a registered SDXL checkpoint, 1 to 1.8 for Qwen, 1 to 4 for FLUX 3, and always about 4 for H3. A layer of such a size is drawn as it is; any other is fitted to the layer afterwards, so a very large canvas gets a softer picture.
+A server's model draws at the size it was made for, in the layer's proportions: about 1 megapixel for FIBO, MOSS Image and a registered SDXL checkpoint, 1 to 1.8 for Qwen, 1 to 4 for FLUX 3 and Ideogram, and always about 4 for H3. A layer of such a size is drawn as it is; any other is fitted to the layer afterwards, so a very large canvas gets a softer picture.
 
 ## Select an object
 
@@ -52,7 +52,7 @@ Open **Engine → Find servers** to check this computer and the nearby IPv4 LAN 
 
 ## Use a different engine for each mode
 
-By default every mode shares the configured engine. Open **Engine**, check **Multi-engine**, and choose a ComfyUI server for each of **Select**, **Edit** and **Remove**; **Generate** uses Edit's server. Choose **Other ComfyUI URL…** to enter another server address or a local forwarded port. Two modes can share a server. Assignments save immediately and are remembered when you turn Multi-engine back on. **Check** tests the engine for the current mode.
+By default every mode shares the configured engine. Open **Engine**, check **Multi-engine**, and choose a ComfyUI server for each of **Generate**, **Select**, **Edit** and **Remove**. Generate lists the models of the server chosen for it. Assignments saved before Generate had its own picker keep it on Edit's server until you change it; Create, in Edit, follows Edit. Choose **Other ComfyUI URL…** to enter another server address or a local forwarded port. Two modes can share a server. Assignments save immediately and are remembered when you turn Multi-engine back on. **Check** tests the engine for the current mode.
 
 Start the selected ComfyUI servers and install each model on the server assigned to its mode. After the first use, switching tabs leaves the servers running so ComfyUI can reuse loaded models as its GPU memory permits. Separate GPUs give each mode its own memory. Grow and Local removal run inside PhotoCraft.
 
@@ -73,7 +73,7 @@ Automatic runs with the settings its edits were rated with (Auto-feather, FIBO's
 ### Remove an object
 
 1. Lasso the whole object and a narrow margin of background. Leave some unselected background for OpenFill to sample. With **With its shadow and reflection** ticked (it is by default), the object's own shadow and reflection are found and removed with it; otherwise include them in the selection.
-2. Open **Remove**. Under **Kind of removal**, **Automatic** makes two repairs when the selected engine offers RORem, FLUX 3 Image Klein, Qwen Image Lightning and LaMa: it runs the methods artists rated best for a selection of that size (two RORem variations under 1% of the picture; from 1% up, FLUX 3's repair first with RORem beside it), replaces a repair that left the object in place, and names the method under each result. An engine with only some of those methods makes as many repairs as the ones rated for the selection's size can, and the advice under **Kind of removal** says how many for each size. Where none of them is installed and shown for that size, it uses MiniMax H3 Image when that is available and visible on the engine. Otherwise it samples the colors, edges and texture around the selection and suggests an available **Method**. You can pick a kind of removal or choose a **Method** yourself.
+2. Open **Remove**. Under **Kind of removal**, **Automatic** makes two repairs when the selected engine offers RORem, FLUX 3 Image Klein, Qwen Image Lightning and LaMa: it runs the methods artists rated best for a selection of that size (two RORem variations under 1% of the picture; from 1% up, FLUX 3's repair first with RORem beside it), replaces a repair that left the object in place, and names the method under each result. An engine with only some of those methods makes as many repairs as the ones rated for the selection's size can, and the advice under **Kind of removal** says how many for each size. Where none of them is installed and shown for that size, it uses MiniMax H3 Image when that is available and visible on the engine. Otherwise it samples the colors, edges and texture around the selection and suggests an available **Method**. You can pick a kind of removal or choose a **Method** yourself. Where the engine also has [Ideogram 4.6 Dev](#ideogram-46-dev), Automatic adds its repair once a selection covers 1% of the picture, so you choose among three there. On an engine that has Ideogram and none of the other rated methods for a selection that size, Ideogram's repair is the only one Automatic makes from 1%.
 3. Choose **Variations** (1–5), press **Remove**, then click each result thumbnail to compare it on the canvas. You can also run another method on the same selection to add alternatives.
 4. Choose **Keep** under the result you want, or **Discard** to return to the original.
 
@@ -111,7 +111,7 @@ If you already maintain an SSH tunnel yourself, save its local HTTP address in *
 
 ## Existing-server models
 
-Edit discovers the supported MiniMax H3 Image, MOSS AnyPaint, FLUX 3 Image Klein, Qwen and FIBO checkpoints when their companion weights and nodes are available. [Generate](#generate-a-picture) offers those of them that can start from a description (all but MOSS AnyPaint and SDXL inpainting checkpoints), and [MOSS Image](#moss-image). Use the [managed model catalog](#managed-engine-models) for the original Fill, Remove, Expand, and Create tools.
+Edit discovers the supported MiniMax H3 Image, MOSS AnyPaint, FLUX 3 Image Klein, Qwen and FIBO checkpoints when their companion weights and nodes are available. [Generate](#generate-a-picture) offers those of them that can start from a description (all but MOSS AnyPaint and SDXL inpainting checkpoints), and [MOSS Image](#moss-image) and [Ideogram 4.6 Dev](#ideogram-46-dev). Use the [managed model catalog](#managed-engine-models) for the original Fill, Remove, Expand, and Create tools.
 
 ### MiniMax H3 Image
 
@@ -136,6 +136,25 @@ INT8 files are preferred when both precisions are visible. Use the Base model, n
 ### MOSS Image
 
 MOSS Image makes a picture from a description in [Generate](#generate-a-picture). It does not edit or remove. It runs on its own, without the AnyPaint adapter: 25 steps at CFG 2.5 with the `er_sde` sampler and skip-layer guidance, at about one megapixel. It needs a ComfyUI build with native MOSS-Image support and the `SkipLayerGuidanceDiTSimple` node, and three of the files above: a text encoder, `flux2-vae_small.safetensors` and a diffusion model. `moss_image_sft_int8_convrot.safetensors` or `moss_image_sft_bf16.safetensors` is used when the server has it, otherwise the Base file. It needs neither the moss-anypaint node pack nor the two adapters. [Model files](https://huggingface.co/Comfy-Org/MOSS-Image)
+
+### Ideogram 4.6 Dev
+
+Ideogram 4.6 Dev makes a picture from a description in [Generate](#generate-a-picture) and is a method in [Remove](#remove-an-object). It does not edit a selection. It is the model to pick for lettering, logos, posters and layouts: it prints the words you put in quotation marks and keeps to hex colours you name. It draws in 12 steps at 1 to 4 megapixels and takes no negative prompt.
+
+It is listed once for each version the server has. **INT8** is the smaller one (9.6 GB, for cards from 24 GB); **BF16** is the full-precision model (18.6 GB, for cards with 48 GB or more). In tests the two drew the same picture from the same description, BF16 with slightly cleaner fine detail (a hand). On one test server INT8 took about half the time (about 3 s against 6 s for a megapixel, 14 s against 30 s for 4 megapixels); on another the two took the same time. Each version is listed again as **Magic prompt** where the server has that LoRA: the text encoder first rewrites your description into the long caption the model was trained on. That gives fuller layouts from a short description, takes about 15 s longer on a fast card and over a minute on a slow one, and adds things you did not ask for (a tagline, a date, an extra object), so use the plain entry when the wording must be exact. With the plain entry, name the background of a flat design, or it may come with a painted transparency checkerboard.
+
+In Remove, the plain entries are a **Method**, and **Automatic** adds Ideogram's repair once a selection covers 1% of the picture, beside its other two, so you choose among three there. The model is shown the selection as flat grey and asked for the background. A blind panel of AI raters rated 129 of its removals: together with FLUX 3's and RORem's repairs it gave a good one on more pictures than those two alone (15 of 27 pictures that were kept back for the test, against 8). It rebuilds railings, grass and court lines that other methods smear. It can also put a new object where the old one stood, and it is weaker on 3D renders, on selections over a fifth of the picture and on thin parts under 1%, where Automatic does not use it. Now and then it keeps the grey instead of painting background (4 of the 129): Automatic drops such a repair, says so, and goes on to the next method. Removal runs at up to 4 megapixels, and Automatic uses the INT8 version where a server has both, because full precision made the same pictures in one and a half times the time or more. The Magic prompt entries are offered in Generate only.
+
+It needs ComfyUI 0.48.0 or newer: an older one is not offered the model, because it would load the file as Ideogram 4. Accept the licence on the [model page](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) to get the files; each may sit in a subfolder of its model folder.
+
+| ComfyUI model path |
+| --- |
+| `models/diffusion_models/ideogram_4.6_int8_convrot.safetensors` or `ideogram_4.6_bf16.safetensors` |
+| `models/text_encoders/qwen3vl_8b_int8_convrot.safetensors` or `qwen3vl_8b_bf16.safetensors` |
+| `models/vae/flux2-vae.safetensors` |
+| `models/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors` (for Magic prompt) |
+
+Each version runs with the text encoder of its own precision where the server has both; otherwise the one it has serves both. The licence is named Ideogram 4.6 Non-Commercial; it allows commercial use only for businesses under US$1M annual revenue.
 
 ### FLUX 3 Image Klein
 
