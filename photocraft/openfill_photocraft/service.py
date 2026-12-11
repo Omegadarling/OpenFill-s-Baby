@@ -315,6 +315,8 @@ class Service:
             managed = None if existing else next((i for i in ("lama-big", "mat-places512") if i in available), None)
             tip = (removal_plan.TIP + removal_plan.extra_note(set(available)) if share is None
                    else removal_plan.tip(set(available), _older_name(app, available)))
+            if share is not None and not removal_plan.rated(share, set(available)) and _older_name(app, available):
+                first = H3_IMAGE_ID   # the older advice's method leads there; the extra method's repair is beside it
             return {
                 "status": "ready" if key else "empty",
                 "key": key,
@@ -929,9 +931,9 @@ class Service:
             share = sum(level * count for level, count in enumerate(selection.histogram())) / 255 / (selection.width * selection.height)
             hidden = set(app.settings.hidden_models)
             available = {entry.id for entry in app.installed_models("remove") if entry.id not in hidden}
-            tried = removal_plan.rated(share, available)
-            if not tried and visible is not None:
-                tried = [_older_method(app, available, visible, selection)]
+            tried = [method for method, _count in removal_plan.steps(share, available)]
+            if not removal_plan.rated(share, available) and visible is not None:
+                tried.append(_older_method(app, available, visible, selection))   # an extra method may run beside it
         except Exception:  # noqa: BLE001 - cannot tell: never start an engine for the look-up alone
             return False
         return any(method != TEXTURE_REMOVAL for method in tried)
@@ -1009,18 +1011,27 @@ class Service:
         self._removal_share = round(share, 5)
         hidden = set(app.settings.hidden_models)
         available = {entry.id for entry in app.installed_models("remove") if entry.id not in hidden}
-        if not removal_plan.rated(share, available):
-            # The advice planned by the selection's bounds; read here, it is a size none of the rated methods installed
-            # on this engine is for. The older advice applies to it, as it did before Automatic planned per selection.
-            how = self._removal_older = _older_method(app, available, visible, selection)
-            layers = self._remove_with(image, app, how, seed, variations)
-            self._notice(f"This selection covers {removal_plan.percent(share)} of the picture, and none of the methods that "
-                         "rated best for one that size is installed here, so Automatic used "
-                         f"{removal_plan.short_label(how, self._method_name(app, how))}.")
-            return layers
         plan = removal_plan.steps(share, available)
         told = removal_plan.size_notice(share, available)   # fewer repairs than a selection of another size gets
         wanted = max(removal_plan.results(share, available), variations)
+        older = not removal_plan.rated(share, available)
+        if older:
+            # The advice planned by the selection's bounds; read here, it is a size none of the rated methods installed
+            # on this engine is for. The older advice applies to it, as it did before Automatic planned per selection.
+            how = self._removal_older = _older_method(app, available, visible, selection)
+            told = (f"This selection covers {removal_plan.percent(share)} of the picture, and none of the methods that "
+                    "rated best for one that size is installed here, so Automatic used "
+                    f"{removal_plan.short_label(how, self._method_name(app, how))}")
+            if not plan:
+                layers = self._remove_with(image, app, how, seed, variations)
+                self._notice(told + ".")
+                return layers
+            # An extra method is installed for a selection this size: its repair is shown beside that method's, and
+            # one that kept the guide's grey is dropped as anywhere else, with the older method's repair still there.
+            beside = " and ".join(removal_plan.short_label(method, self._method_name(app, method)) for method, _count in plan)
+            told += f", with {beside} beside it."
+            plan = [(how, variations), *plan]
+            wanted = sum(count for _method, count in plan)
         discarded: list[PCLayer] = []   # repairs that kept the guide's grey: never shown, not even as a last resort
         # What the progress line counts: no more repairs than the methods installed for this size can make.
         planned = min(wanted, sum(count for _method, count in plan))
@@ -1032,7 +1043,8 @@ class Service:
         # and that repair is shown beside the rated ones: there they tend to leave a ghost or a blob.
         smooth: list[PCLayer] = []
         try:
-            smooth = self._remove_with(image, app, TEXTURE_REMOVAL, seed, 1, smooth_only=True)
+            # Not beside the older advice's method: that advice already gives Local where the surroundings suit it.
+            smooth = [] if older else self._remove_with(image, app, TEXTURE_REMOVAL, seed, 1, smooth_only=True)
         except GenerationCancelled:
             raise
         except Exception as err:  # noqa: BLE001 - an extra; the rated methods still run

@@ -20,16 +20,20 @@ sys.path[:0] = [
 
 import test_auto_removal as auto  # noqa: E402
 import test_generate_discovery as discovery  # noqa: E402
+import test_removal_plan_selection as plan  # noqa: E402
 from openfill_photocraft import modelinfo, removal_check, removal_plan, removal_table, tips  # noqa: E402
-from openfill_photocraft.bridge import PCImage  # noqa: E402
+from openfill_photocraft.bridge import PCImage, PCLayer  # noqa: E402
 from openfill_photocraft.removal_plan import AUTO_REMOVAL  # noqa: E402
+from openfill_photocraft.service import LAST_METHOD, Service  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 from openfill import remote_models, workflow  # noqa: E402
 from openfill.app import App  # noqa: E402
 from openfill.backend import IDEOGRAM46_TEMPLATE, InpaintRequest, ModelSpec, Sampling  # noqa: E402
+from openfill.geometry import Rect  # noqa: E402
 from openfill.remote_models import (  # noqa: E402
     FLUX3_KLEIN_ID,
+    H3_IMAGE_ID,
     IDEOGRAM46_BF16_ID,
     IDEOGRAM46_INT8_ID,
     IDEOGRAM46_INT8_MAGIC_ID,
@@ -419,11 +423,6 @@ class AutomaticTests(unittest.TestCase):
         self.assertIn("Every method left part of the object", svc.state.notices[-1])
         self.assertEqual(len(image.layers), len(layers))
 
-    def test_alone_on_an_engine_its_grey_repair_is_an_error_not_a_result(self):
-        svc = service(self.profile, {IDEOGRAM46_INT8_ID: grey_patch()}, installed=(IDEOGRAM46_INT8_ID,))
-        with self.assertRaisesRegex(RuntimeError, "No removal method made a repair"):
-            self.run_auto(svc)
-
     def test_a_good_repair_of_its_own_is_shown_where_the_others_left_the_object(self):
         svc = service(
             self.profile,
@@ -447,6 +446,169 @@ class AutomaticTests(unittest.TestCase):
                 patch.object(type(svc), "_automatic", lambda self, have, snapshot, share=share: (ROREM_ID, share)),
             ):
                 self.assertTrue(svc.removal_advice(available)["tip"].endswith(note))
+
+
+class BesideTheOlderAdviceTests(plan.Pinned):
+    """An engine with Ideogram and none of the table's methods for a selection of 1% or more: the older advice's method
+    makes the repair, as before Ideogram was a method, and Ideogram's is shown beside it."""
+
+    H3_AND_IDEOGRAM = frozenset({H3_IMAGE_ID, IDEOGRAM46_INT8_ID})
+
+    def setUp(self):
+        super().setUp()
+        named = patch.dict(plan.NAMES, {IDEOGRAM46_INT8_ID: "Ideogram 4.6 Dev INT8"})
+        named.start()
+        self.addCleanup(named.stop)
+
+    def remove(self, svc, variations=1):
+        image = PCImage(svc.bridge, "picture.png", 0)
+        return image, svc._remove(image, {"removal": AUTO_REMOVAL, "cast": False}, 7, variations)
+
+    @staticmethod
+    def greying(svc):
+        """Ideogram keeps the guide's grey on this engine."""
+        plain = svc.app.generative_fill
+
+        def fill(image, prompt, negative, variations, strength, seed, how, remove=False, as_picked=False):
+            if how != IDEOGRAM46_INT8_ID:
+                return plain(
+                    image, prompt, negative, variations, strength, seed, how, remove=remove, as_picked=as_picked
+                )
+            svc.calls.append((how, variations))
+            grey = Image.new("RGBA", plan.SIZE, (128, 128, 128, 255)).tobytes()
+            made = [
+                PCLayer(
+                    None,
+                    "Object Removal",
+                    Rect(0, 0, *plan.SIZE),
+                    grey,
+                    None,
+                    True,
+                    "pixels",
+                    0,
+                    0.0,
+                    svc.bridge.selection.tobytes(),
+                    None,
+                    "",
+                )
+                for _ in range(variations)
+            ]
+            image.pending, image.pending_group = made, "Object Removal" if variations > 1 else ""
+            image.layers.extend(made)
+            return made
+
+        svc.app.generative_fill = fill
+        return svc
+
+    def told(self, svc, how, beside="Ideogram"):
+        share = removal_plan.percent(plan.share_of(svc.bridge.selection))
+        return (
+            f"This selection covers {share} of the picture, and none of the methods that rated best for one that size "
+            f"is installed here, so Automatic used {how}" + (f", with {beside} beside it." if beside else ".")
+        )
+
+    def test_the_table_does_not_count_it_as_one_of_its_methods(self):
+        self.assertEqual(removal_plan.rated(0.03, self.H3_AND_IDEOGRAM), [])
+        self.assertEqual(removal_plan.steps(0.03, self.H3_AND_IDEOGRAM), [(IDEOGRAM46_INT8_ID, 1)])
+        every = set(plan.EVERY)
+        self.assertEqual(removal_plan.rated(0.03, every | {IDEOGRAM46_INT8_ID}), removal_plan.rated(0.03, every))
+        # Automatic still has something of its own to do there, so the advice stays Automatic's.
+        self.assertEqual(removal_plan.first_method(self.H3_AND_IDEOGRAM, 0.03), IDEOGRAM46_INT8_ID)
+        self.assertIsNone(removal_plan.first_method(self.H3_AND_IDEOGRAM, 0.005))
+
+    def test_the_older_advices_method_makes_the_repair_and_ideograms_is_beside_it(self):
+        svc = plan.service(self.H3_AND_IDEOGRAM, plan.BOXES[0.03])
+        image, layers = self.remove(svc)
+        self.assertEqual(
+            (svc.calls, [layer.label for layer in layers]),
+            ([(H3_IMAGE_ID, 1), (IDEOGRAM46_INT8_ID, 1)], ["H3", "Ideogram"]),
+        )
+        self.assertEqual([layer.name for layer in layers], ["Object Removal (1)", "Object Removal (2)"])
+        self.assertEqual((image.pending, image.pending_group), (layers, "Object Removal"))
+        self.assertEqual(svc.state.notices, [self.told(svc, "H3")])
+        self.assertEqual(svc._removal_older, H3_IMAGE_ID)
+        self.assertEqual(svc.bridge.textures, [])  # no Local repair on top: the older advice gives Local where it suits
+        svc = plan.service(self.H3_AND_IDEOGRAM, plan.BOXES[0.2])
+        _image, layers = self.remove(svc, variations=2)
+        self.assertEqual(
+            (svc.calls, [layer.label for layer in layers]),
+            ([(H3_IMAGE_ID, 2), (IDEOGRAM46_INT8_ID, 1)], ["H3", "H3", "Ideogram"]),
+        )
+
+    def test_a_grey_repair_is_dropped_and_the_older_methods_repair_stays(self):
+        svc = self.greying(plan.service(self.H3_AND_IDEOGRAM, plan.BOXES[0.03]))
+        image, layers = self.remove(svc)
+        self.assertEqual([layer.label for layer in layers], ["H3"])
+        self.assertEqual(len(image.layers), 1)
+        self.assertEqual(svc.state.notices, [self.told(svc, "H3"), f"Ideogram left the selection grey. {LAST_METHOD}"])
+
+    def test_alone_on_an_engine_the_scenes_method_leads_and_a_grey_repair_is_no_error(self):
+        # Nothing else is installed: the older advice gives Local, which needs no engine.
+        svc = plan.service({IDEOGRAM46_INT8_ID}, plan.BOXES[0.03])
+        _image, layers = self.remove(svc)
+        self.assertEqual((svc.bridge.textures, svc.calls), ([(1, False)], [(IDEOGRAM46_INT8_ID, 1)]))
+        self.assertEqual([layer.label for layer in layers], ["Local", "Ideogram"])
+        self.assertEqual(svc.state.notices, [self.told(svc, "Local")])
+        svc = self.greying(plan.service({IDEOGRAM46_INT8_ID}, plan.BOXES[0.03]))
+        _image, layers = self.remove(svc)
+        self.assertEqual([layer.label for layer in layers], ["Local"])
+        self.assertIn(f"Ideogram left the selection grey. {LAST_METHOD}", svc.state.notices)
+
+    def test_the_older_method_that_fails_leaves_ideograms_repair(self):
+        svc = plan.service(self.H3_AND_IDEOGRAM, plan.BOXES[0.03], fail={H3_IMAGE_ID})
+        _image, layers = self.remove(svc)
+        self.assertEqual([layer.label for layer in layers], ["Ideogram"])
+        self.assertEqual(svc.state.notices[0], self.told(svc, "H3"))
+        self.assertTrue(svc.state.notices[1].startswith("H3 could not make a repair ("))
+        self.assertTrue(svc.state.notices[1].endswith("Automatic went on to the next method."))
+
+    def test_under_one_percent_the_older_advice_is_all_there_is(self):
+        svc = plan.service(
+            self.H3_AND_IDEOGRAM, plan.BOXES[0.03], chosen=plan.ROUND[0]
+        )  # bounds over 1%, the selection under
+        _image, layers = self.remove(svc, variations=2)
+        self.assertEqual((svc.calls, [layer.label for layer in layers]), ([(H3_IMAGE_ID, 2)], ["H3", "H3"]))
+        self.assertEqual(svc.state.notices, [self.told(svc, "H3", beside="")])
+        svc = plan.service(self.H3_AND_IDEOGRAM, plan.BOXES[0.005])
+        self.assertEqual(svc.removal_advice(sorted(self.H3_AND_IDEOGRAM)), plan.older_advice(svc, self.H3_AND_IDEOGRAM))
+
+    def test_the_advice_names_the_older_method_and_the_repair_beside_it(self):
+        added = " From 1% of the picture Automatic adds a repair with Ideogram."
+        svc = plan.service(self.H3_AND_IDEOGRAM, plan.BOXES[0.03])
+        advice = svc.removal_advice(sorted(self.H3_AND_IDEOGRAM))
+        self.assertEqual(
+            (advice["method"], advice["displayMethod"]), (AUTO_REMOVAL, H3_IMAGE_ID)
+        )  # H3 leads, as it runs first
+        self.assertEqual(
+            advice["tip"], "None of the methods that rated best is installed here, so Automatic uses H3." + added
+        )
+        with_lama = {LAMA_ID, IDEOGRAM46_INT8_ID}  # LaMa is rated under 1% only
+        svc = plan.service(with_lama, plan.BOXES[0.03])
+        advice = svc.removal_advice(sorted(with_lama))
+        self.assertEqual((advice["method"], advice["displayMethod"]), (AUTO_REMOVAL, IDEOGRAM46_INT8_ID))
+        self.assertTrue(
+            advice["tip"].endswith(
+                "For a selection covering 1% or more, none of the methods that rated best is installed "
+                "here, so Automatic uses the method the colours and edges around it suggest." + added
+            )
+        )
+        alone = plan.service({IDEOGRAM46_INT8_ID}, plan.BOXES[0.03]).removal_advice([IDEOGRAM46_INT8_ID])
+        self.assertEqual(
+            alone["tip"],
+            "None of the methods that rated best is installed here, so Automatic uses the method the "
+            "colours and edges around the selection suggest." + added,
+        )
+
+    def test_the_shadow_look_up_knows_the_engine_is_needed_for_the_repair_beside_local(self):
+        svc = plan.service({IDEOGRAM46_INT8_ID}, plan.BOXES[0.03])
+        picture, selection = svc.bridge.picture, svc.bridge.selection
+        self.assertTrue(
+            Service._may_start(svc.app, svc.app, AUTO_REMOVAL, selection, picture)
+        )  # Local leads, Ideogram runs too
+        small = plan.service({IDEOGRAM46_INT8_ID}, plan.BOXES[0.005])
+        self.assertFalse(
+            Service._may_start(small.app, small.app, AUTO_REMOVAL, small.bridge.selection, small.bridge.picture)
+        )
 
 
 class TipTests(unittest.TestCase):

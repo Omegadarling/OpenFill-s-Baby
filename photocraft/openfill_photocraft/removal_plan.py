@@ -140,7 +140,8 @@ def first_method(available, share: float | None = None) -> str | None:
     the share (0..1) of the picture a selection covers, one rated method installed for a selection that size is
     enough: Automatic then makes as many repairs as this engine can for it (``repairs``)."""
     if share is not None:
-        return next(iter(rated(share, available)), None)
+        # An extra method installed for the size is enough too: its repair goes beside the older advice's method.
+        return next(iter([*rated(share, available), *extras(share, available)]), None)
     sizes = _sizes()
     if any(sum(count for _method, count in _table_steps(size, available)) < RESULTS for size in sizes):
         return None
@@ -154,8 +155,10 @@ def _sizes() -> list[float]:
 
 
 def rated(share: float, available) -> list[str]:
-    """The rated engine methods installed here for a selection covering ``share``, in the order Automatic tries them."""
-    return [method for method, _count in steps(share, available) if method != TEXTURE_REMOVAL]
+    """The table's rated engine methods installed here for a selection covering ``share``, in the order Automatic tries
+    them. An extra method (``extras``) is not one of them: where this is empty the older advice gives the method, and
+    an extra's repair is shown beside that method's."""
+    return [method for method, _count in _table_steps(share, available) if method != TEXTURE_REMOVAL]
 
 
 def made(share: float, available) -> tuple[list[str], int]:
@@ -218,7 +221,10 @@ def _table_tip(available, older: str = "") -> str:
         return TIP
     rated_sizes = [group for group in groups if group[3]]
     if not rated_sizes:
-        return "None of the methods that rated best is installed here."
+        return (
+            "None of the methods that rated best is installed here, so Automatic uses "
+            f"{older or 'the method the colours and edges around the selection suggest'}."
+        )
     if len(groups) == 1:
         methods, count = groups[0][2], groups[0][3]
         one = len(methods) == 1
