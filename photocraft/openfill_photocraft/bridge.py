@@ -103,6 +103,7 @@ class PCImage:
     excluded_layers: tuple[int, ...] = ()  # existing choices omitted from an appended edit's input
     rgb_profile: bytes | None = None  # RGB space of the exported source pixels
     widened: Image.Image | None = None  # this job's selection with more added (Remove: the object's shadow or reflection)
+    painted: Image.Image | None = None  # the canvas with this job's earlier parts on it (an outpaint paints a band in parts)
 
     def _inspect(self) -> dict:
         self.bridge.activate(self)
@@ -296,6 +297,8 @@ class PhotoCraftBridge:
     def _snapshot(self, image: PCImage) -> tuple[Image.Image, Image.Image | None]:
         """The canvas and this job's selection: the document's, or the job's widened one."""
         visible, selection = self._read_snapshot(image)
+        if image.painted is not None and image.painted.size == visible.size:
+            visible = image.painted   # what a later part of the job carries on from; the document itself is unchanged
         if image.widened is not None and image.widened.size == visible.size:
             return visible, image.widened
         return visible, selection

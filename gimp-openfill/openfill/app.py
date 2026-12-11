@@ -1073,8 +1073,18 @@ class App:
             )
             plan = tiled or plan
         ctx, ws = plan.context, plan.work
+        strip = (getattr(self, "job_options", None) or {}).get("context_rect")
+        if strip is not None:
+            # The job chose its own crop: an outpaint's empty band with the picture beside it (the usual padding goes
+            # by the selection's longer side, which makes a thin band's crop most of the canvas, sampled far below
+            # the picture's own resolution). Each model's working size follows from it below.
+            ctx = geometry.Rect(*(int(value) for value in strip)).intersect(full)
+            if not ctx.contains(target):
+                raise BackendError("The chosen context does not hold the selection.")
+            ws = geometry.working_size(ctx.width, ctx.height, profile)
+            plan = replace(plan, context=ctx, work=ws, tiles=(), refine_tiles=(), layout=False)
         if fibo_edit:
-            if fibo_context_mode == "full":
+            if fibo_context_mode == "full" and strip is None:
                 ctx = full
             # Both FIBO edit modes use the native ~1MP reference dimensions.
             # Pre-resizing without cropping keeps multi-reference guides aligned.
@@ -1301,7 +1311,8 @@ class App:
             raise
         if boundary_strength:
             self._match_fibo_boundary(image, layers, ctx, image_rgba, mask_raw, boundary_strength)
-        if flux3_removal and self.option("seam_correction"):
+        if (flux3_removal and self.option("seam_correction")) or (getattr(self, "job_options", None) or {}).get("edge_match"):
+            # Also where the job asks for it: an outpaint's new area must meet the picture without a step in tone.
             self._match_removal_edge(image, layers, ctx, image_rgba, mask_raw)
         if self.option("seam_correction") and not model.prompt_free and not selection_edit:
             self._correct_seams(image, layers, ctx, image_rgba, mask_raw, layer_grow)

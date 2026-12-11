@@ -26,7 +26,7 @@ from openfill.progress import parse_preview_frame
 from openfill.remote_models import H3_IMAGE_ID
 from openfill.supervisor import process_name
 
-from . import cast, edit_plan, generate, removal_plan, selection_advice
+from . import cast, edit_plan, generate, outpaint, removal_plan, selection_advice
 from .bridge import PCImage, PCLayer, PhotoCraftBridge
 from .control import ControlClient, ControlError
 from .edit_plan import AUTO_EDIT
@@ -655,6 +655,8 @@ class Service:
                         self.state.removal_summary = (
                             f"{variations} requested; {len(layers)} distinct {label} for this selection."
                         )
+            elif kind == "fill" and (outpainted := self._outpaint(image, app, p, seed, variations, model)) is not None:
+                layers = outpainted
             elif kind == "fill" and model == AUTO_EDIT:
                 layers = self._edit_auto(
                     image,
@@ -1101,6 +1103,137 @@ class Service:
             layer.name = "Object Removal" if len(kept) == 1 else f"Object Removal ({index + 1})"
             layer.visible = index == 0
         image.pending, image.pending_group = kept, "Object Removal" if len(kept) > 1 else ""
+        with self.state.lock:
+            self.state.stage = (0, 1)
+        return kept
+
+    def _outpaint_model(self, app, model: str) -> str | None:
+        """The model an edit of empty canvas runs with: for Automatic the first of ``outpaint.MODELS`` this engine
+        shows, for a model the artist picked that model when it is one of them. None: the edit runs as any other."""
+        if not app.settings.remote_fibo:
+            return None
+        try:
+            hidden = set(app.settings.hidden_models)
+            shown = [entry.id for entry in app.installed_models("fill") if entry.id not in hidden]
+            if model == AUTO_EDIT:
+                return next((known for known in outpaint.MODELS if known in shown), None)
+            picked = app.active_model_id() if model in ("", "active") else model
+        except Exception:  # noqa: BLE001 - cannot tell: the edit runs as any other and reports its own trouble
+            return None
+        return picked if picked in outpaint.MODELS and picked in shown else None
+
+    def _outpaint(self, image: PCImage, app, p: dict[str, Any], seed: int, variations: int, model: str) -> list | None:
+        """An edit of empty canvas (the area beside the picture after the canvas was grown): the picture carried on
+        into it, as many results as were asked for, each band painted with the picture beside it at the picture's own
+        resolution and in parts where it is long (``outpaint``). FIBO's results alternate between a wide view of the
+        picture, drawn as a draft and redrawn at full resolution, and a close one. None when the edit is not one of
+        empty canvas, has reference images or no model for it is shown here: it then runs as any other edit."""
+        if p.get("remove") or p.get("_reference_images"):
+            return None
+        how = self._outpaint_model(app, model)
+        if how is None:
+            return None
+        visible, selection = self.bridge._snapshot(image)
+        megapixel, sized = outpaint.megapixels(how), outpaint.working(how)
+        try:
+            found = outpaint.find(visible, selection)
+            parts = outpaint.plan(found, megapixel, sized=sized) if found is not None else []
+            # Both views only where the wide one shows the model more than the close one does (not on a small picture).
+            two = bool(parts) and how in outpaint.TWO_VIEWS and outpaint.two_views(found, megapixel, sized)
+        except Exception as err:  # noqa: BLE001 - telling an outpaint apart must never stop an edit
+            self.app.log.warning("outpaint: could not tell whether the selection is empty canvas (%s)", err)
+            return None
+        if not parts:
+            return None
+        prompt, negative = str(p.get("prompt", "")), str(p.get("negative", ""))
+        strength = None if p.get("strength") is None else float(p.get("strength", 1.0))
+        words = outpaint.instruction(prompt)
+        named = self._method_name(app, how)
+        label = outpaint.short_label(how, named)
+        name = "Generative Fill: " + (" ".join(prompt.split())[:48].strip() or "outpaint")
+        chosen = selection.point(lambda value: 255 if value >= 128 else 0)
+        selected = chosen.histogram()[255]
+        if model == AUTO_EDIT:
+            self._edit_share = round(selected / (chosen.width * chosen.height), 5)
+        views = outpaint.views(how, variations) if two else [outpaint.CLOSE] * variations
+        drafts = outpaint.plan(found, megapixel, draft=True, sized=sized) if two else []
+        self.app.log.info("outpaint: %d band(s) %s with %s, views %s; %d part(s), crops %s; draft in %d part(s), crops %s",
+                          len(found.bands), [(band.side, band.depth) for band in found.bands], how, views, len(parts),
+                          [part.context for part in parts], len(drafts), [part.context for part in drafts])
+        total = sum(len(parts) + (len(drafts) if view == outpaint.WIDE else 0) for view in views)
+        done = 0
+        with self.state.lock:
+            self.state.stage_word = "Part" if total > variations else "Result"
+
+        def paint(todo: list, canvas, fresh: bool, settings: dict, number: int) -> tuple:
+            """Paint the parts ``todo`` in order for result ``number``, each carrying on from the canvas with the
+            parts before it (``fresh``: ``canvas`` is the document as it is, so the first part reads the document).
+            The canvas with the parts on it, and each part's selection with its result."""
+            nonlocal done
+            made = []
+            for part in todo:
+                self._check_document()
+                with self.state.lock:
+                    self.state.stage = (done, total)
+                chosen = outpaint.mask(found.size, part)
+                image.widened, image.painted = chosen, None if fresh and not made else canvas
+                with _choices(app, **settings, context_rect=part.context):
+                    # A negative seed is the panel's "random": each result then draws its own.
+                    staged = app.generative_fill(image, words, negative, 1, strength,
+                                                 seed + number if seed >= 0 else seed, how, remove=False)
+                image.pending, image.pending_group = [], ""   # held here until every result is whole
+                image.layers = [layer for layer in image.layers if layer not in staged]
+                canvas = outpaint.painted(canvas, staged[0], chosen)
+                made.append((chosen, staged[0]))
+                done += 1
+            return canvas, made
+
+        kept: list[PCLayer] = []
+        notes: list[str] = []
+        try:
+            for number, view in enumerate(views):
+                try:
+                    made = None
+                    if view == outpaint.WIDE:
+                        # A draft with much of the picture in view, then the band redrawn over it at the picture's
+                        # resolution. A draft that drew nothing is no ground for a redraw: the close view instead.
+                        drafted, _ = paint(drafts, visible, True, outpaint.SETTINGS, number)
+                        if outpaint.left_empty(drafted, found):
+                            view = outpaint.CLOSE
+                            self.app.log.info("outpaint: the draft of result %d left a band empty; the close view instead", number + 1)
+                        else:
+                            _, made = paint(parts, drafted, False, outpaint.REDRAW, number)
+                    if made is None:
+                        _, made = paint(parts, visible, True, outpaint.SETTINGS, number)
+                except (GenerationCancelled, NothingSelected):
+                    raise
+                except Exception as err:  # the results already whole are still shown
+                    if self.state.cancel_requested or not kept:
+                        raise
+                    notes.append(f"{label} could not make result {number + 1} ({describe_error(err)}), so the job "
+                                 "stopped there.")
+                    break
+                kept.append(outpaint.merged(made, name, outpaint.view_label(how, view, named) if two else label))
+        finally:
+            image.widened, image.painted = None, None
+        told = f"The selection is empty canvas, so {label} carried the picture on into it."
+        if two:
+            told += " " + outpaint.VIEWS
+        if not outpaint.described(prompt):
+            told += " " + outpaint.STEER
+        if found.spare >= outpaint.SPARE * selected:
+            notes.insert(0, outpaint.SPARE_NOTE)
+        low = min(part.scale for part in parts)
+        if low < outpaint.MIN_SCALE:
+            told += (f" The new area is deep, so it was painted at {round(low * 100)}% of the picture's resolution: "
+                     "growing the canvas in smaller steps keeps it sharp.")
+        for note in [told, *notes]:
+            self._notice(note)
+        for index, layer in enumerate(kept):
+            layer.name = name if len(kept) == 1 else f"{name} ({index + 1})"
+            layer.visible = index == 0
+        image.layers.extend(kept)
+        image.pending, image.pending_group = kept, name if len(kept) > 1 else ""
         with self.state.lock:
             self.state.stage = (0, 1)
         return kept

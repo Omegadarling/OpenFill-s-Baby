@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Ideogram 4.6 Dev joins Generate and Remove, and Generate gets a server of its own under Multi-engine. The ratings named here come from independent AI raters who saw the results shuffled together without knowing which method made which.
+Ideogram 4.6 Dev joins Generate and Remove, Generate gets a server of its own under Multi-engine, and an edit of empty canvas beside the picture is now an outpaint. The ratings named here come from independent AI raters who saw the results shuffled together without knowing which method made which.
 
 ### Generate
 
@@ -21,6 +21,15 @@ Ideogram 4.6 Dev joins Generate and Remove, and Generate gets a server of its ow
 - The removal runs at up to 4 megapixels in 12 steps, and Automatic uses the smaller INT8 model where a server has both: full precision made the same pictures in one and a half times the time or more. A server is offered the method only where its ComfyUI has the nodes the removal graph uses.
 - On a server that has Ideogram and none of the rated methods for the selection's size, Automatic's usual stand-in (MiniMax H3 Image, or the method the surroundings suggest) makes the repair and Ideogram's is shown beside it; one that kept the grey is dropped and the other stays.
 - The advice under **Kind of removal** says from which size Ideogram's repair is added.
+
+### Edit
+
+- **An edit of empty canvas is an outpaint.** Grow the canvas (Crop or Canvas Size), select the new empty area along a side and run Edit: the picture is carried on into it. Before, this ran as any other edit: Automatic showed its three edits, two of which (Qwen, FIBO Preserve) returned the band as empty as it was, and the third was drawn at about half the picture's resolution, because a thin band's crop was most of the canvas, with a pale line along the old edge.
+- **As many results as Variations says, at the picture's own resolution.** FIBO Edit draws them (FLUX 3 Klein on a server without FIBO). Each band is painted with the picture beside it at 0.9 of the picture's resolution or better, measured by the size the model really draws at, and a long band in parts that each carry on from the one before. A band deeper than about 1400 px is painted in one piece below that, and the panel says at what share. The new area reaches a little into the picture and fades in there, and its tone is matched across the old edge. Bands on several sides are painted one after another, corners last; a canvas grown with a Background layer and one grown without both work.
+- **FIBO's results alternate between a wide and a close view of the picture**, and each label starts with its view ("Wide · FIBO Turbo", "Close · FIBO Turbo"); two variations give one of each. With more of the picture in view the new area keeps its style and layout better, but the model then works below the picture's resolution, so a wide result is drawn as a draft and redrawn part by part at full resolution; it may show something from the picture a second time. A close result sees only what is beside the band. A draft that left the band empty is dropped for a close result. On a picture of about a megapixel both views are the same crop, so each result is drawn once and no view is named.
+- Words that say what the new area shows are passed on and steer it; words that only ask for the outpaint add nothing, and the panel then says that describing the area steers it. Any other model, a removal, an edit with reference images and a selection that is not empty canvas run as before.
+- An area counts as empty canvas by what its pixels show: one flat colour, or nothing, along at least half of a side and out to the canvas's edge. A picture's own perfectly flat margin is treated the same. A corner is painted with the side beside it, and the panel says when a selected corner was left.
+- In a trial on eleven pictures, compared by eye and not rated, the wide view was the better on three (an abstract illustration, a forest lake, a church front), the close view on two (a comic and a render, where the wide view repeated a speech bubble and a cup), and six came out alike.
 
 ## [0.29.0] - 2026-12-09
 

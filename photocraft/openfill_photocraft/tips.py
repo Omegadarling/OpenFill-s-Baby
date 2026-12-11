@@ -99,7 +99,11 @@ MODELS = {
         "object; an edit of the whole picture uses Qwen and H3. FIBO runs in the mode that suits the edit (Preserve "
         "keeps the object's shape, Replace draws a new one) and in the other as a third result, with the settings "
         "the edits were rated with. Something added \"here\" in a box you drew gets FIBO Replace twice and Qwen told "
-        "where the box is; words to be written reach Qwen as you typed them.",
+        "where the box is; words to be written reach Qwen as you typed them. A selection of empty canvas beside "
+        "the picture (after you grew the canvas) is an outpaint instead: the picture is carried on into it by FIBO "
+        "(FLUX 3 where the server has no FIBO), as many results as Variations says, at the picture's own resolution. "
+        "FIBO's results come in turn with a wide view of the picture (closer to its style) and a close one (only "
+        "what is beside the new area).",
         "on 24 rated edits the better of the two was good (4 or 5 stars) on 17, against 11 for the best single "
         "model; you do not have to know which model or setting suits the edit.",
         "takes the models' time, and a third result to compare; reference images need a model picked by hand; "

@@ -1334,6 +1334,12 @@ def fibo_trained_size(source_width: int, source_height: int) -> tuple[int, int]:
     )
 
 
+# How much of the noise a redraw starts from. Tried 2026-12-11 on a soft draft of an abstract illustration: at 0.6 the
+# redrawn area kept the draft's layout, palette and drawing style and came out sharp; at 0.75 its palette began to
+# drift and at 0.9 it was a new picture in another style.
+FIBO_REDRAW_DENOISE = 0.6
+
+
 def fibo_edit_prompt(prompt: str, mode: str) -> str:
     """Add mode-specific guidance while retaining the user's complete edit."""
     if mode == "background":
@@ -1348,7 +1354,7 @@ def fibo_edit_prompt(prompt: str, mode: str) -> str:
             "except for the requested edit. Use existing openings in their original positions. "
             "Size any added subject to fit the relevant opening and surrounding scene."
         )
-    if mode == "replace":
+    if mode in ("replace", "redraw"):
         return (
             "Regenerate the gray selected area in <image_1> with this requested content: "
             + prompt.strip()
@@ -1375,7 +1381,12 @@ def build_fibo2_edit(
     empty latent. Preserve is the tested source-latent editing preset: retain
     the intact reference, encode the same source as the sampler's initial
     latent, and restrict denoising to selection support at strength 0.75.
-    Both retain native FIBO positive/negative conditioning. The intact source
+    Redraw (chosen by a job, never saved: an outpaint's second pass) is
+    Replace's grey reference with Preserve's start: what is in the selection
+    gives the layout and colours through the first latent, and because the
+    reference hides it, its detail is drawn anew at the working size instead
+    of copied (``FIBO_REDRAW_DENOISE``).
+    All retain native FIBO positive/negative conditioning. The intact source
     stays separate for compositing; PhotoCraft applies soft alpha exactly once.
     """
     if req.mode != "fill":
@@ -1426,7 +1437,7 @@ def build_fibo2_edit(
         g.add("guide_mask", "ImageToMask", image=g.out("guide_mask_scale"), channel="red")
         guide_mask = g.out("guide_mask")
     reference = image
-    if req.fibo_edit_mode in ("replace", "background"):
+    if req.fibo_edit_mode in ("replace", "background", "redraw"):
         g.add("guide_gray", "EmptyImage", width=width, height=height, batch_size=1, color=0x808080)
         g.add(
             "selection_guide",
@@ -1453,9 +1464,10 @@ def build_fibo2_edit(
     )
     sampler_latent = g.out("encode", 2)
     denoise = 1.0
-    if req.fibo_edit_mode == "preserve":
+    if req.fibo_edit_mode in ("preserve", "redraw"):
         # The native FIBO VAE and denoiser share Flux2's 128-channel /16 latent
-        # format. Encode the intact source for the structure-preserving preset.
+        # format. Encode the intact source for the structure-preserving preset
+        # (and for a redraw, whose source holds the draft to be redrawn).
         g.add("original_latent", "VAEEncode", pixels=image, vae=g.out("vae"))
         sampler_latent = g.out("original_latent")
         if int(req.sampling.batch) > 1:
@@ -1466,7 +1478,7 @@ def build_fibo2_edit(
             sampler_latent = g.out("latent_batch")
         g.add("latent_mask", "SetLatentNoiseMask", samples=sampler_latent, mask=guide_mask)
         sampler_latent = g.out("latent_mask")
-        denoise = 0.75
+        denoise = 0.75 if req.fibo_edit_mode == "preserve" else FIBO_REDRAW_DENOISE
     g.add(
         "sampler",
         "KSampler",

@@ -70,6 +70,14 @@ An existing `selection-engine.json` adds **Local WeVisOne** to the Select picker
 
 Automatic runs with the settings its edits were rated with (Auto-feather, FIBO's boundary match and context), whatever is saved in the panel, and saves nothing. It also gives the edit room: a tight object selection is grown so that Auto-feather's soft band lies outside the object, and a different object (a scooter for a bicycle) gets the hull of the old one's outline, a little enlarged. Pick a model yourself to use reference images or one model only. Keep and Discard add one line to `edit-choices.jsonl` in the profile with the models offered and the one kept; no pixels or prompts are stored.
 
+### Outpaint a grown canvas
+
+Grow the canvas in PhotoCraft (Crop past the picture's edge, or Canvas Size), select the new empty area along a side with the marquee, and run **Edit** with Automatic, or with FIBO Edit or FLUX 3 Klein picked yourself. An edit of empty canvas is an outpaint: the picture is carried on into the area, as many results as **Variations** says, drawn at the picture's own resolution with no line along the old edge. A long band is painted in parts, and bands on several sides can be selected together. It works whether the new area is the background colour (a document with a Background layer) or empty.
+
+FIBO's results alternate between two views of the picture, and each label starts with its view. **Wide** has more of the picture in view, so it stays closer to its style and layout; it is drawn as a draft and then redrawn at full resolution, and it may show something from the picture a second time. **Close** sees only what is beside the new area. Two variations give one of each; on a picture of about a megapixel the two views are the same, so each result is drawn once. Type what the new area should show to steer it ("more beach and dunes"); "outpaint" alone works too. A band deeper than about 1400 px comes out softer, and the panel says by how much: grow the canvas in steps.
+
+An area counts as empty canvas by what its pixels show: one flat colour, or nothing, along at least half of a side and out to the canvas's edge. A picture's own perfectly flat margin is treated the same; pick another model (Qwen, H3) to edit such an area as before. A corner is painted with the side beside it.
+
 ### Remove an object
 
 1. Lasso the whole object and a narrow margin of background. Leave some unselected background for OpenFill to sample. With **With its shadow and reflection** ticked (it is by default), the object's own shadow and reflection are found and removed with it; otherwise include them in the selection.
