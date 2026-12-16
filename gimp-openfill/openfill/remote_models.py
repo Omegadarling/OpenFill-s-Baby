@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import PurePosixPath
 
 from .backend import (
@@ -23,7 +24,7 @@ from .backend import (
     BackendUnavailable,
 )
 from .catalog import FileSpec, ModelEntry
-from .comfy_api import ComfyClient
+from .comfy_api import ComfyApiError, ComfyClient
 
 TURBO_ID = "remote-fibo2-edit-turbo-nvfp4"
 DEV_ID = "remote-fibo2-dev-nvfp4"
@@ -240,6 +241,17 @@ def _discover_flux3_klein(client: ComfyClient, source_label: str) -> list[ModelE
     ]
 
 
+def _ideogram_nodes(client, names):
+    # Start each group only after reaching it in this detector. In particular,
+    # FLUX checking ReferenceMultiLatent must not start Ideogram's removal probes.
+    for index, name in enumerate(names):
+        if not client.object_info(name).get(name):
+            return False
+        if isinstance(client, _Scan):
+            client.prefetch(names[index + 1 : index + 4])
+    return True
+
+
 def _discover_ideogram46(client: ComfyClient, source_label: str) -> list[ModelEntry]:
     """Offer Ideogram 4.6 Dev for text to image on a ComfyUI that runs 4.6: one entry for each of its model files that
     is visible beside a text encoder and the FLUX.2 VAE, and each again with the magic prompt when its LoRA is there.
@@ -247,7 +259,8 @@ def _discover_ideogram46(client: ComfyClient, source_label: str) -> list[ModelEn
     a picture's description, which a removal has no use for, so its entries stay in Generate."""
     from dataclasses import replace
 
-    if not all(client.object_info(node).get(node) for node in IDEOGRAM46_NODES):
+    magic_node = client.object_info("Ideogram46MagicPrompt").get("Ideogram46MagicPrompt")
+    if not magic_node or not _ideogram_nodes(client, IDEOGRAM46_NODES[1:]):
         return []
     clip_info = client.object_info("CLIPLoader")
     if "ideogram4" not in _options(clip_info, "CLIPLoader", "type"):
@@ -256,7 +269,10 @@ def _discover_ideogram46(client: ComfyClient, source_label: str) -> list[ModelEn
     clips = _options(clip_info, "CLIPLoader", "clip_name")
     vae = _filename(_options(client.object_info("VAELoader"), "VAELoader", "vae_name"), IDEOGRAM46_VAE_FILE)
     lora = _filename(_options(client.object_info("LoraLoader"), "LoraLoader", "lora_name"), IDEOGRAM46_MAGIC_LORA)
-    removes = all(client.object_info(node).get(node) for node in IDEOGRAM46_REMOVAL_NODES)
+    # Reference conditioning only needs the first node. Keep Generate available
+    # on servers where some or all of the removal graph is missing.
+    references = _ideogram_nodes(client, IDEOGRAM46_REMOVAL_NODES[:1])
+    removes = references and _ideogram_nodes(client, IDEOGRAM46_REMOVAL_NODES[1:])
     entries = []
     # Each model runs with the text encoder of its own precision; the other one stands in where a host has only that.
     for model_id, label, filename, encoders, vram in (
@@ -274,6 +290,7 @@ def _discover_ideogram46(client: ComfyClient, source_label: str) -> list[ModelEn
                 capabilities=("remove", "txt2img") if removes else ("txt2img",),
                 arch="ideogram46",
                 template=IDEOGRAM46_TEMPLATE,
+                reference_multi_latent=references,
                 page="https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy",
                 license_name="Ideogram 4.6 Non-Commercial License",
                 license_url="https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy",
@@ -294,12 +311,18 @@ def _discover_ideogram46(client: ComfyClient, source_label: str) -> list[ModelEn
             )
         )
     if lora:
+        # A Magic variant needs the same pictures in its captioner as in the sampler.
+        # Leave text-only generation available on older or custom nodes.
+        image_input = magic_node.get("input", {}).get("optional", {}).get("images", ())
+        magic_slots = image_input[1].get("template", {}).get("names", []) if len(image_input) > 1 else []
+        magic_references = references and magic_slots[:4] == ["image1", "image2", "image3", "image4"]
         entries.extend(
             [
                 replace(
                     entry,
                     id=entry.id + "-magic",
                     capabilities=("txt2img",),
+                    reference_multi_latent=magic_references,
                     name=entry.name.replace(f" · {source_label}", f" · Magic prompt · {source_label}"),
                     files=(*entry.files, FileSpec("lora", "", "loras/" + lora)),
                 )
@@ -613,7 +636,68 @@ def _discover_rorem(client: ComfyClient, source_label: str) -> list[ModelEntry]:
     ]
 
 
-def discover(client: ComfyClient, source_label: str = "Local ComfyUI") -> list[ModelEntry]:
+class _Scan:
+    """One discovery pass. Families asking about the same node share one in-flight GET."""
+
+    def __init__(self, client, pool=None, previous=()):
+        self.client = client
+        self.lock = threading.Lock()
+        self.nodes = {}
+        self.shared = set()
+        self.pool = pool
+        self.previous = previous
+        self.pending = {}
+        self.slots = threading.BoundedSemaphore(4)
+
+    def _read(self, name):
+        with self.slots:
+            return self.client.object_info(name)
+
+    def prefetch(self, names):
+        # Look ahead only to names requested last pass. After a missing node
+        # at most two later reads can have started. No reply survives the scan.
+        with self.lock:
+            for name in names:
+                if name in self.previous and name not in self.nodes and name not in self.pending:
+                    self.pending[name] = self.pool.submit(self._read, name)
+
+    def object_info(self, name):
+        with self.lock:
+            result = self.nodes.get(name)
+            owner = result is None
+            if owner:
+                result = self.nodes[name] = Future()
+                pending = self.pending.pop(name, None)
+            elif not result.done():
+                self.shared.add(name)
+        if owner:
+            # One owner consumes the speculative reply or error. A shared
+            # transient retry always makes a new request through the same limit.
+            try:
+                try:
+                    data = pending.result() if pending is not None else self._read(name)
+                except (ComfyApiError, OSError) as error:
+                    # A single transient error on a shared loader would hide every waiting
+                    # family. Give them one common retry, never retry a missing node (404).
+                    status = getattr(error, "status", 0)
+                    with self.lock:
+                        shared = name in self.shared
+                    if not shared or (status and status not in (408, 429) and status < 500):
+                        raise
+                    data = self._read(name)
+                result.set_result(data)
+            except BaseException as error:
+                with self.lock:
+                    del self.nodes[name]  # a later, independent family can retry
+                    self.shared.discard(name)
+                result.set_exception(error)
+                raise
+        return result.result()
+
+
+def discover(
+    client: ComfyClient, source_label: str = "Local ComfyUI", *, _recent: set[str] | None = None
+) -> list[ModelEntry]:
     """Discover each family independently so an unavailable family cannot hide others."""
 
     def discover_sdxl(selected_client, selected_label):
@@ -624,7 +708,7 @@ def discover(client: ComfyClient, source_label: str = "Local ComfyUI") -> list[M
 
     entries = []
     problems = []
-    for family, lookup in (
+    families = (
         ("FIBO", _discover_fibo),
         ("SDXL", discover_sdxl),
         ("Qwen Image 2.1", _discover_qwen21),
@@ -635,16 +719,30 @@ def discover(client: ComfyClient, source_label: str = "Local ComfyUI") -> list[M
         ("Ideogram 4.6", _discover_ideogram46),
         ("LaMa", _discover_lama),
         ("RORem", _discover_rorem),
+    )
+    # Never enqueue a read behind the family workers that must wait for it.
+    # Both pools share the same four GET slots. Only metadata reads overlap.
+    with (
+        ThreadPoolExecutor(max_workers=3, thread_name_prefix="openfill-prefetch") as reads,
+        ThreadPoolExecutor(max_workers=4, thread_name_prefix="openfill-scan") as pool,
     ):
-        try:
-            entries.extend(lookup(client, source_label))
-        except Exception as err:
-            problems.append(f"{family}: {err}")
+        scan = _Scan(client, reads, _recent or ())
+        # Start the longest check first but keep the published preference order.
+        order = sorted(families, key=lambda pair: pair[1] is not _discover_ideogram46)
+        checks = {family: pool.submit(lookup, scan, source_label) for family, lookup in order}
+        for family, _lookup in families:
+            try:
+                entries.extend(checks[family].result())
+            except Exception as err:
+                problems.append(f"{family}: {err}")
     if not entries:
         details = (
             "; ".join(problems) or "No verified FIBO, SDXL, or Qwen Image 2.1 checkpoint is visible to this server."
         )
         raise BackendUnavailable(f"No supported editing models are available on {source_label}. {details}")
+    if _recent is not None:
+        _recent.clear()
+        _recent.update(scan.nodes)  # Actual lookups only, excluding unused speculative reads.
     return entries
 
 
@@ -656,6 +754,7 @@ class RemoteModels:
         self.entries: list[ModelEntry] = []
         self.error = ""
         self.checked = 0.0
+        self._recent: set[str] = set()  # Scheduling hints belong to this endpoint only.
         self.lock = threading.RLock()
 
     def refresh(self, force: bool = False) -> list[ModelEntry]:
@@ -667,10 +766,11 @@ class RemoteModels:
                     raise BackendUnavailable(
                         f"{self.source_label} is not answering. Start ComfyUI and use Engine > Check."
                     )
-                self.entries = discover(self.client, self.source_label)
+                self.entries = discover(self.client, self.source_label, _recent=self._recent)
                 self.error = ""
             except Exception as err:
                 self.entries = []
+                self._recent.clear()
                 self.error = f"Cannot use editing models on {self.source_label} at {self.url}: {err}"
             self.checked = time.monotonic()
             return list(self.entries)

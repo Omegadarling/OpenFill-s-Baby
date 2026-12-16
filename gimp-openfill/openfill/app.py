@@ -47,7 +47,7 @@ from .backend import (
 from .backends.a1111 import A1111Backend
 from .backends.comfy import ComfyBackend
 from .comfy_api import ComfyApiError, ComfyClient, unsupported_gpu_line
-from .config import Paths, Settings, comfy_layout, comfy_problem
+from .config import Paths, Settings, comfy_layout, comfy_problem, model_visible, supported_modes
 from .geometry import Rect
 from .log import get_logger
 from .progress import OverallProgress
@@ -299,9 +299,14 @@ class App:
 
     def resolve_model(self, choice: str | None) -> tuple[cat.ModelEntry | None, ModelSpec]:
         """Map a dialog choice ('active', a legacy tier or a catalog id) to a model."""
-        self.require_backend_install()
         if self.settings.remote_fibo:
+            # The forced discovery also verifies availability. Checking the install first
+            # would run a second scan if the catalog expired during the previous render.
             self.refresh_remote_models(force=True)
+            if not self.catalog:
+                raise BackendUnavailable(
+                    self.remote_models.error or f"ComfyUI on {self.source_label()} is unavailable."
+                )
             model_id = self.active_model_id() if choice in (None, "", "active") else str(choice)
             try:
                 entry = cat.by_id(self.catalog, model_id)
@@ -310,6 +315,7 @@ class App:
                     self.remote_models.error or f"Choose an available edit model on {self.source_label()}."
                 ) from None
             return entry, cat.model_spec_for(entry)
+        self.require_backend_install()
         choice = (choice or "active").strip()
         if choice == "active":
             model_id = self.active_model_id()
@@ -510,6 +516,7 @@ class App:
         rows = []
         for e in self.catalog:
             max_references, reference_syntax = edit_reference_options(e.template)
+            gen_limit, gen_syntax = workflow.generate_reference_options(e) if "txt2img" in e.capabilities else (0, "")
             st = (
                 cat.InstallStatus(True, seen_by_server=True)
                 if self.settings.remote_fibo
@@ -558,6 +565,10 @@ class App:
                     "template": e.template or "",
                     "max_references": max_references,
                     "reference_syntax": reference_syntax,
+                    "generateReferenceLimit": gen_limit,
+                    "generateReferenceSyntax": gen_syntax,
+                    "supportedModes": supported_modes(e.capabilities, remote=self.settings.remote_fibo),
+                    "visibleModes": getattr(self.settings, "model_modes", {}).get(e.id),
                     "visible": e.id not in self.settings.hidden_models,
                     "seen_by_server": st.seen_by_server,
                     "remote": self.settings.remote_fibo,
@@ -856,6 +867,8 @@ class App:
         # LaMa first: on the judged removal cases it won 19 of 33 against MAT and
         # almost never invents an object; MAT invents glyphs and figures.
         for mid in cat.REMOVE_PREFERENCE:
+            if not model_visible(self.settings, mid, "remove"):
+                continue
             try:
                 entry = cat.by_id(self.catalog, mid)
             except cat.CatalogError:
@@ -885,7 +898,7 @@ class App:
             installed = cat.runnable_installed(self.catalog, self.models_root, self.custom_nodes_dir, "expand")
         except Exception:  # noqa: BLE001 - no suggestion when the catalog cannot be read
             return None
-        best = cat.expand_suggestion(installed, entry)
+        best = cat.expand_suggestion([e for e in installed if model_visible(self.settings, e.id, "edit")], entry)
         return (entry, best) if best is not None else None
 
     def removal_fallback(self, model_choice: str) -> str:
@@ -899,7 +912,9 @@ class App:
             return model_choice  # resolve_model reports the real problem again
         if entry is None or not cat.is_opt_in(entry):
             return model_choice
-        best = cat.removal_substitute(self.installed_models(), entry)
+        best = cat.removal_substitute(
+            [e for e in self.installed_models() if model_visible(self.settings, e.id, "remove")], entry
+        )
         if best is None:
             raise ModelMissing(
                 f"Removing an object needs LaMa (0.2 GB) or another fill model, not "
@@ -992,8 +1007,10 @@ class App:
         moss_removal = remote_removal and model.effective_template == MOSS_ANYPAINT_TEMPLATE
         flux3_removal = remote_removal and model.effective_template == FLUX3_KLEIN_EDIT_TEMPLATE
         ideogram_removal = remote_removal and model.effective_template == IDEOGRAM46_TEMPLATE
-        if remote_removal and entry is not None and entry.id in self.settings.hidden_models:
-            raise BackendError("This removal model is hidden. Choose a visible method.")
+        if entry is not None and not model_visible(self.settings, entry.id, "remove" if remove else "edit"):
+            if remove:
+                raise BackendError("This removal model is hidden. Choose a visible method.")
+            raise BackendError("This model is hidden in Edit. Choose a visible model.")
         if remote_removal and (
             entry is None
             or "remove" not in entry.capabilities
@@ -1510,6 +1527,8 @@ class App:
                 image.undo_group_end()
             return []
         entry, model = self.resolve_model(model_choice)
+        if entry is not None and not model_visible(self.settings, entry.id, "edit"):
+            raise BackendError("This model is hidden in Edit. Choose a visible model.")
         rounds = geometry.expand_rounds(kept_w, kept_h, *grow)
         canvases = geometry.round_canvases(kept_w, kept_h, rounds)
         tracker = OverallProgress([w * h for w, h in canvases])
@@ -1686,8 +1705,10 @@ class App:
         seed: int,
         model_choice: str,
         target: str,
+        *,
+        reference_images: tuple[bytes, ...] = (),
     ) -> None:
-        """A picture from the prompt alone. ``target`` says where it goes: "image" is a new image;
+        """A prompt and optional references. ``target`` says where it goes: "image" is a new image;
         "layer" a layer of ``width`` x ``height`` (over the selection's box when no size is given);
         "generate" is Generate's rule: a new layer that takes nothing from the document, the whole
         canvas or, with a selection, inside it and masked by it (a new image when none is open)."""
@@ -1705,6 +1726,14 @@ class App:
                 if self.settings.remote_fibo
                 else f"'{model_display_name(entry.name)}' does not support Text to Image; pick an SD 1.5 or SDXL model"
             )
+        if entry is not None and not model_visible(self.settings, entry.id, "generate"):
+            raise BackendError("This model is hidden in Generate. Choose a visible model.")
+        reference_images = tuple(reference_images)
+        if reference_images:
+            try:
+                workflow.validate_generate_references(model, len(reference_images))
+            except ValueError as err:
+                raise BackendError(str(err)) from err
         origin = Rect(0, 0, 0, 0)
         masked = False
         if on_layer:
@@ -1733,7 +1762,8 @@ class App:
             ws = geometry.working_size(width, height, self.profile_for(model))
             size = ws.width, ws.height
         request = Txt2ImgRequest(
-            size[0], size[1], prompt, negative, model, self.sampling(model, variations, seed, 1.0)
+            size[0], size[1], prompt, negative, model, self.sampling(model, variations, seed, 1.0),
+            reference_images=reference_images,
         )
         title = "Generate" if generate else "Text to Image"
         self.log.info(
@@ -1778,7 +1808,7 @@ class App:
 
     def text_to_image_model_id(self) -> str:
         """The model a text-to-image job runs with when none was picked: the first shown one that can."""
-        ids = [e.id for e in self.installed_models("txt2img") if e.id not in self.settings.hidden_models]
+        ids = [e.id for e in self.installed_models("txt2img") if model_visible(self.settings, e.id, "generate")]
         if not ids:
             # A server that did not answer lists no models at all: say that, as resolve_model does.
             unreachable = getattr(getattr(self, "remote_models", None), "error", "")

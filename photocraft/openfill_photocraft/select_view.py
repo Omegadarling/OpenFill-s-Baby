@@ -233,7 +233,7 @@ class SelectView(tk.Frame):
         )
 
     def update_view(self, *, show_mask=False):
-        if self.bar.collapsed or "edit" in self.bar.sections.collapsed:
+        if self.bar.gui_hidden or self.bar.canvas_waiting or "edit" in self.bar.sections.collapsed:
             return
         saved = saved_grow_pixels(getattr(self.bar.service.selection, "grow_pixels", None))
         if saved != self.last_grow:

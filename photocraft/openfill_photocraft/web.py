@@ -22,12 +22,13 @@ from urllib.parse import parse_qs, urlparse
 
 from openfill import catalog as cat
 from openfill.backend import describe_error
-from openfill.config import normalize_panel_layout, validate_fibo_settings
+from openfill.config import normalize_model_modes, normalize_panel_layout, row_visible, validate_fibo_settings
 from openfill.supervisor import read_json, write_json
 
 from . import __version__, generate, tips
 from .references import MAX_UPLOAD
 from .selection import saved_grow_pixels
+from .selection_advice import area_label
 from .service import Service
 
 STATIC = Path(__file__).with_name("static")
@@ -126,10 +127,12 @@ class Api:
         app = self.service.app_for(mode) if hasattr(self.service, "routes") else self.service.app
         selecting = mode == "select"
         ready = selecting or _comfy_set(app)
+        pc = self.service.photocraft()
+        area = area_label(getattr(self.service, "bridge", None), pc)
         return {
             "version": __version__,
             "job": self.service.state.snapshot(),
-            "photocraft": self.service.photocraft(),
+            "photocraft": dict(pc, selectionPercent=area) if area else pc,
             "busy": self.service.busy(),
             "remoteFibo": app.settings.remote_fibo,
             "backendUrl": app.settings.url if app.settings.remote_fibo else "",
@@ -172,7 +175,7 @@ class Api:
         available = [
             r["id"]
             for r in rows
-            if r.get("visible", True)
+            if row_visible(r, "remove")
             and r["installed"]
             and r["runnable"]
             and "remove" in r["capabilities"]
@@ -195,7 +198,7 @@ class Api:
                 scenes = removal_scenes([], True)
             from . import edit_plan
 
-            editors = {r["id"] for r in rows if r.get("visible", True) and r["installed"] and r["runnable"]
+            editors = {r["id"] for r in rows if row_visible(r, "edit") and r["installed"] and r["runnable"]
                        and "fill" in r["capabilities"] and not r["missing_nodes"] and not r["missing_models"]}
             return {
                 "rows": rows,
@@ -244,15 +247,18 @@ class Api:
     def layout(self):
         return normalize_panel_layout(self.service.app.settings.panel_layout)
 
-    def _save_preference(self, key, value):
+    def _save_preference(self, key, value, **related):
         app = self.service.app
         settings = app.settings
-        previous = getattr(settings, key)
-        setattr(settings, key, value)
+        changes = {key: value, **related}
+        previous = {k: getattr(settings, k) for k in changes}
+        for k, v in changes.items():
+            setattr(settings, k, v)
         try:
             settings.save(app.paths.config)
         except OSError:
-            setattr(settings, key, previous)
+            for k, v in previous.items():
+                setattr(settings, k, v)
             raise
 
     def sources(self) -> dict[str, Any]:
@@ -269,10 +275,35 @@ class Api:
 
     # POST -----------------------------------------------------------------------------
 
+    def cloud(self, changes: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The page gets key availability only, even if the service adds new private fields."""
+        try:
+            if changes is None:
+                status = self.service.cloud_status()
+            else:
+                with self._preferences_lock:
+                    status = self.service.configure_cloud(changes)
+            fields = ("name", "enabled", "configured", "source", "env")
+            return {
+                "enabled": status["enabled"],
+                "allow_images": status["allow_images"],
+                "can_save": status["can_save"],
+                "providers": {
+                    provider: {k: entry[k] for k in fields} for provider, entry in status["providers"].items()
+                },
+            }
+        except Exception:  # noqa: BLE001 - do not echo a storage, validation or credential error to the page
+            raise RuntimeError("Cloud settings unavailable. Check the key and wait for any active job.") from None
+
     def post(self, path: str, body: dict[str, Any]) -> Any:
         svc, app = self.service, self.service.app
+        if path == "/api/cloud":
+            return self.cloud(body)
         if path == "/api/select/preview":
             return svc.selection_preview(body.get("key"), show_mask=body.get("showMask") is True)
+        if path == "/api/generate/size":
+            from . import generate_size
+            return generate_size.preview(svc, body)
         if path == "/api/removal-advice":
             available = body.get("available")
             if (
@@ -312,16 +343,28 @@ class Api:
             return {"active": entry.id}
         if path == "/api/models/visibility":
             model_id, visible = body.get("id"), body.get("visible")
-            if not isinstance(model_id, str) or not 0 < len(model_id) <= 256 or not isinstance(visible, bool):
-                raise ValueError("Provide a model ID and choose whether it is visible.")
+            if not isinstance(model_id, str) or not 0 < len(model_id) <= 256:
+                raise ValueError("Provide a valid model ID.")
+            per_mode = "modes" in body
+            if per_mode:
+                requested = normalize_model_modes({model_id: body["modes"]})
+                if "visible" in body or model_id not in requested:
+                    raise ValueError("Choose Generate, Edit or Remove for this model.")
+            elif not isinstance(visible, bool):
+                raise ValueError("Choose whether the model is visible.")
             with self._preferences_lock:
                 hidden = set(app.settings.hidden_models)
-                if visible:
-                    hidden.discard(model_id)
+                overrides = dict(app.settings.model_modes)
+                if per_mode:
+                    overrides.update(requested)
                 else:
-                    hidden.add(model_id)
-                self._save_preference("hidden_models", sorted(hidden))
-            return {"id": model_id, "visible": visible}
+                    overrides.pop(model_id, None)
+                    if visible:
+                        hidden.discard(model_id)
+                    else:
+                        hidden.add(model_id)
+                self._save_preference("hidden_models", sorted(hidden), model_modes=overrides)
+            return {"id": model_id, "visible": model_id not in hidden, "visibleModes": overrides.get(model_id)}
         if path == "/api/layout":
             layout = normalize_panel_layout(body)
             with self._preferences_lock:
@@ -329,6 +372,13 @@ class Api:
             return layout
         if path == "/api/options":
             return self.set_options(body)
+        if path == "/api/references" or path.startswith("/api/references/"):
+            mode = body.get("mode", "fill")
+            if mode not in ("fill", "edit", generate.KIND):
+                raise ValueError("Choose Edit or Generate for reference images.")
+            refs = svc.generate_references if mode == generate.KIND else svc.references
+        if path == "/api/references/clear":
+            return refs.clear()
         if path == "/api/references":
             name, data = body.get("name"), body.get("data")
             if not isinstance(name, str) or not isinstance(data, str) or len(data) > 4 * ((MAX_UPLOAD + 2) // 3):
@@ -337,11 +387,11 @@ class Api:
                 decoded = base64.b64decode(data, validate=True)
             except (ValueError, binascii.Error) as exc:
                 raise ValueError("The reference image could not be decoded.") from exc
-            return svc.references.add(name, decoded)
+            return refs.add(name, decoded)
         if path == "/api/references/remove":
-            return svc.references.remove(body.get("id"))
+            return refs.remove(body.get("id"))
         if path == "/api/references/order":
-            return svc.references.order(body.get("ids"))
+            return refs.order(body.get("ids"))
         if path == "/api/models/remove":
             return {"task": svc.uninstall(str(body["id"]))}
         if path == "/api/models/stop":
@@ -439,7 +489,10 @@ def make_handler(api: Api) -> type[BaseHTTPRequestHandler]:
                 return
             try:
                 if path in ("/", "/index.html"):
-                    self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+                    # Inline both icons so the browser never needs a second authenticated URL.
+                    page = (STATIC / "index.html").read_bytes()
+                    icon = base64.b64encode((STATIC / "joey.png").read_bytes())
+                    self._send(200, page.replace(b"__JOEY_PNG__", icon), "text/html; charset=utf-8")
                 elif path == "/api/ping":
                     self._json(200, {"ok": True, "version": __version__})
                 elif path == "/api/state":
@@ -454,12 +507,15 @@ def make_handler(api: Api) -> type[BaseHTTPRequestHandler]:
                     self._json(200, tips.page())
                 elif path == "/api/sources":
                     self._json(200, api.sources())
+                elif path == "/api/cloud":
+                    self._json(200, api.cloud())
                 elif path == "/api/settings":
                     self._json(200, api.settings())
                 elif path == "/api/layout":
                     self._json(200, api.layout())
                 elif path == "/api/references":
-                    self._json(200, api.service.reference_rows())
+                    modes = parse_qs(urlparse(self.path).query).get("mode")
+                    self._json(200, api.service.reference_rows(modes[0]) if modes else api.service.reference_rows())
                 elif path == "/api/comfy/preflight":  # what Download ComfyUI would fetch (read-only)
                     self._json(200, api.service.comfy_preflight())
                 elif path == "/api/thumb":

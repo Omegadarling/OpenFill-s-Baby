@@ -19,6 +19,7 @@ import re
 import sys
 import tkinter as tk
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from tkinter import font as tkfont
 from typing import Any
 
@@ -367,27 +368,9 @@ def icon(name: str, color: str, size: int = 16, bg: str = BG) -> tk.PhotoImage:
 
 
 def app_icon_image(size: int = 64) -> Image.Image:
-    """OpenFill's icon: a white four-point sparkle (and a small one) on a blue rounded square."""
-    big = size * SS
-    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, big - 1, big - 1), radius=big * 0.2, fill=(*_rgb(ACCENT), 255))
-    for c, r, w in ((big / 2, big * 0.36, big * 0.08), (None, big * 0.12, big * 0.035)):
-        cx, cy = (c, c) if c is not None else (big * 0.76, big * 0.76 - big * 0.48)
-        d.polygon(
-            [
-                (cx, cy - r),
-                (cx + w, cy - w),
-                (cx + r, cy),
-                (cx + w, cy + w),
-                (cx, cy + r),
-                (cx - w, cy + w),
-                (cx - r, cy),
-                (cx - w, cy - w),
-            ],
-            fill="white",
-        )
-    return im.resize((size, size), Image.LANCZOS)
+    """Joey on transparency, shared by the window, panel and dialogs."""
+    with Image.open(Path(__file__).with_name("static") / "joey.png") as icon:
+        return icon.resize((size, size), Image.LANCZOS)
 
 
 def app_icon(size: int, bg: str) -> tk.PhotoImage:
@@ -1214,7 +1197,7 @@ class Popdown(tk.Toplevel):
         self._draw()
         x, top = select.winfo_rootx() - 1, select.winfo_rooty() + 34
         if top + self.h > select.winfo_screenheight():
-            top = select.winfo_rooty() - 2 - self.h
+            top = max(0, select.winfo_rooty() - 2 - self.h)
         self.geometry(f"{self.w}x{self.h}+{x}+{top}")
         self.deiconify()
         self.lift()

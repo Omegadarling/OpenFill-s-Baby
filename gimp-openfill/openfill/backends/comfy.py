@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import hardware, png, workflow
+from .. import hardware, job_inputs, png, workflow
 from ..backend import (
     Backend,
     BackendUnavailable,
@@ -136,15 +136,7 @@ class ComfyBackend(Backend):
                 if request.mode != "fill" or not request.prompt.strip():
                     raise ValueError("Reference images require a prompted edit.")
                 validate_edit_references(request.model.effective_template, len(references))
-                for index, data in enumerate(references, start=2):
-                    if not isinstance(data, bytes):
-                        raise ValueError(f"Image {index} is not an encoded PNG.")
-                    try:
-                        width, height, _depth, _color = png.read_header(data)
-                    except png.PngError as err:
-                        raise ValueError(f"Image {index} is not an encoded PNG.") from err
-                    if min(width, height) < 1:
-                        raise ValueError(f"Image {index} has invalid dimensions.")
+                _check_reference_pngs(references, start=2)
             except ValueError as err:
                 raise WorkflowRejected(str(err)) from err
         caps = self.capabilities()
@@ -160,14 +152,9 @@ class ComfyBackend(Backend):
             # get the same file names, so ComfyUI reuses its cached outputs of the nodes that only
             # depend on them (image and mask preparation, VAE encode) instead of running them again.
             job = _content_id(image_data, mask_data)
-            image_ref = self.client.upload_image(f"sb-{job}-image.png", image_data)
-            mask_ref = self.client.upload_image(f"sb-{job}-mask.png", mask_data)
-            reference_refs = []
-            for data in references:
-                if cancel and cancel():
-                    raise GenerationCancelled("cancelled before uploading reference images")
-                data = workflow.probe_safe_png(data)
-                reference_refs.append(self.client.upload_image(f"sb-{_content_id(data)}-reference.png", data))
+            image_ref = job_inputs.upload(self.client, f"sb-{job}-image.png", image_data)
+            mask_ref = job_inputs.upload(self.client, f"sb-{job}-mask.png", mask_data)
+            reference_refs = _upload_references(self.client, references, cancel)
         except ComfyApiError as err:
             raise BackendUnavailable(f"upload failed: {err}") from err
         if references:
@@ -225,7 +212,21 @@ class ComfyBackend(Backend):
         seed = seed_or_random(request.sampling.seed)
         job = uuid.uuid4().hex[:12]
         try:
-            graph = workflow.build_txt2img(request, seed, filename_prefix=f"openfill/txt2img-{job}")
+            references = request.reference_images
+            if references:
+                if not request.prompt.strip():
+                    raise ValueError("Describe the picture first.")
+                workflow.validate_generate_references(request.model, len(references))
+                _check_reference_pngs(references, start=1)
+                self._report(progress, 0.0, "Uploading reference images...")
+            refs = _upload_references(self.client, references, cancel)
+            if refs and cancel and cancel():
+                raise GenerationCancelled("cancelled before submitting Generate")
+            graph = workflow.build_txt2img(
+                request, seed, filename_prefix=f"openfill/txt2img-{job}", reference_refs=refs
+            )
+        except ComfyApiError as err:
+            raise BackendUnavailable(f"upload failed: {err}") from err
         except ValueError as err:
             raise WorkflowRejected(str(err)) from err
         images = self._run(
@@ -386,6 +387,29 @@ class ComfyBackend(Backend):
         if err.status == 0:
             return BackendUnavailable(str(err))
         return WorkflowRejected(str(err))
+
+
+def _check_reference_pngs(references: tuple[bytes, ...], *, start: int) -> None:
+    """Check the whole list before uploading anything. Edit reserves slot 1 for its target."""
+    for index, data in enumerate(references, start=start):
+        if not isinstance(data, bytes):
+            raise ValueError(f"Image {index} is not an encoded PNG.")
+        try:
+            width, height, _depth, _color = png.read_header(data)
+        except png.PngError as err:
+            raise ValueError(f"Image {index} is not an encoded PNG.") from err
+        if min(width, height) < 1:
+            raise ValueError(f"Image {index} has invalid dimensions.")
+
+
+def _upload_references(client, references: tuple[bytes, ...], cancel) -> tuple[str, ...]:
+    refs = []
+    for data in references:
+        if cancel and cancel():
+            raise GenerationCancelled("cancelled before uploading reference images")
+        data = workflow.probe_safe_png(data)
+        refs.append(job_inputs.upload(client, f"sb-{_content_id(data)}-reference.png", data))
+    return tuple(refs)
 
 
 def _content_id(*parts: bytes) -> str:

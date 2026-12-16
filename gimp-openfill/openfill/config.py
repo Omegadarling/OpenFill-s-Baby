@@ -60,6 +60,45 @@ def normalize_hidden_models(value: Any) -> list[str]:
     return list(dict.fromkeys(item for item in value if isinstance(item, str) and 0 < len(item) <= 256))
 
 
+MODEL_MODES = ("generate", "edit", "remove")
+
+
+def normalize_model_modes(value: Any) -> dict[str, list[str]]:
+    """Missing override means global. An explicit empty list hides a model in every mode."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        mid: [mode for mode in MODEL_MODES if mode in modes]
+        for mid, modes in value.items()
+        if isinstance(mid, str) and 0 < len(mid) <= 256 and isinstance(modes, list)
+        and all(isinstance(mode, str) and mode in MODEL_MODES for mode in modes)
+    }
+
+
+def model_visible(settings, model_id: str, mode: str) -> bool:
+    """One visibility decision for the menus, routed engines and Automatic candidates."""
+    mode = {"fill": "edit", "expand": "edit", "txt2img": "generate"}.get(mode, mode)
+    overrides = getattr(settings, "model_modes", None)
+    if isinstance(overrides, dict) and model_id in overrides:
+        return mode in overrides[model_id]
+    hidden = getattr(settings, "hidden_models", ())
+    return not isinstance(hidden, (list, set, tuple, frozenset)) or model_id not in hidden
+
+
+def supported_modes(capabilities, *, remote: bool = True) -> list[str]:
+    # The managed engine also lists painters under Remove and erasers under Edit.
+    caps = set(capabilities)
+    if not remote and caps.intersection({"fill", "remove"}):
+        caps.update(("fill", "remove"))
+    return [mode for mode, ops in (("generate", {"txt2img"}), ("edit", {"fill", "expand"}),
+                                   ("remove", {"remove"})) if ops.intersection(caps)]
+
+
+def row_visible(row: dict, mode: str) -> bool:
+    modes = row.get("visibleModes")
+    return mode in modes if modes is not None else row.get("visible", True)
+
+
 FIBO_EDIT_MODES = {"preserve": "Preserve structure", "replace": "Replace selected content"}
 FIBO_CONTEXT_MODES = {"local": "Surrounding area", "full": "Full image"}
 FIBO_PERCENT_RANGES = {
@@ -208,6 +247,7 @@ class Settings:
     txt2img_height: int = 512
     debug: bool = False
     active_model: str = ""  # catalog id set active by hand; "" = the automatic default (catalog.auto_active)
+    model_modes: dict[str, list[str]] = field(default_factory=dict)
     hidden_models: list[str] = field(default_factory=list)  # chooser only, independently of installed models
     panel_layout: dict[str, list[str]] = field(default_factory=lambda: normalize_panel_layout(None))
     hf_token: str = field(default="", repr=False)  # Hugging Face access token for gated files (local only)
@@ -263,6 +303,8 @@ class Settings:
                 try:
                     if key == "panel_layout":
                         settings.panel_layout = normalize_panel_layout(value)
+                    elif key == "model_modes":
+                        settings.model_modes = normalize_model_modes(value)
                     elif key == "comfy_servers":
                         if isinstance(value, list):
                             settings.comfy_servers = value

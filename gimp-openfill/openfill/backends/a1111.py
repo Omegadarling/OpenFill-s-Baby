@@ -164,6 +164,8 @@ class A1111Backend(Backend):
         cancel: CancelCallback | None = None,
     ) -> GenerationResult:
         """Text-to-image (``preview`` is unused)."""
+        if request.reference_images:
+            raise WorkflowRejected("Generate references require a compatible ComfyUI model.")
         seed = seed_or_random(request.sampling.seed)
         body = self._common(request.prompt, request.negative, request.sampling, seed, request.width, request.height)
         if request.model.checkpoint:

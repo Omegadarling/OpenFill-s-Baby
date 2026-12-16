@@ -92,6 +92,11 @@ class ReferenceImages:
             self._items = items
             return [item.row() for item in items]
 
+    def clear(self):
+        with self._lock:
+            self._items.clear()
+            return []
+
     def remove(self, reference_id):
         with self._lock:
             self._items = [item for item in self._items if item.id != reference_id]

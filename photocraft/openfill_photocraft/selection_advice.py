@@ -23,10 +23,12 @@ def selection_key(index, name, revision, width, height, bounds, active_layer=Non
 
 def live_selection_key(client):
     ui = client.call("ui.inspect")
-    session = ui.get("session") or {}
-    doc = ui.get("document") or {}
+    return _selected((ui.get("session") or {}).get("active"), ui.get("document") or {})
+
+
+def _selected(index, doc):
     return selection_key(
-        session.get("active"),
+        index,
         doc.get("name"),
         doc.get("revision"),
         doc.get("width"),
@@ -34,6 +36,35 @@ def live_selection_key(client):
         doc.get("selectionBounds") if doc.get("hasSelection") else None,
         doc.get("activeLayer"),
     )
+
+
+def remember_area(bridge, index, doc, mask):
+    """Measure the original selection on the reader's thread. Never read the editor from a badge poll."""
+    key = _selected(index, doc)
+    if not key or doc.get("revision") is None or mask is None or mask.mode != "L":
+        return
+    if mask.size != (doc.get("width"), doc.get("height")) or not all(mask.size):
+        return
+    # Feathered edges contribute proportionally. Keep only the answer and revision together,
+    # never the full-size mask here and never the wider shadow or repair mask.
+    total = mask.width * mask.height * 255
+    weight = sum(value * count for value, count in enumerate(mask.histogram()))
+    if weight == 0:
+        return
+    label = f"{weight / total:.1%}"
+    if label == "0.0%":
+        label = "<0.1%"
+    elif label == "100.0%" and weight < total:
+        label = ">99.9%"
+    bridge.selection_area = key, label
+
+
+def area_label(bridge, snapshot):
+    """Return only measured coverage for this exact document, layer, revision and selection."""
+    cached = getattr(bridge, "selection_area", None)
+    if isinstance(cached, tuple) and snapshot.get("selection") and cached[0] == snapshot.get("documentKey"):
+        return cached[1]
+    return ""
 
 
 def inspect_pixels(size, bounds, pixel):

@@ -7,6 +7,170 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-16
+
+This release collects the following changes since 0.29.0.
+
+### 0.43.1
+
+- Switch variations faster by checking each layer change in the same PhotoCraft frame where possible. Retry a stale inspection without repeating the layer command.
+- In Automatic Remove, compare brightness and local contrast across a broad repair and its edges. Favor a better match on washed-out surfaces and recover missing contrast after very large removals.
+- Reduce double feathering at the outside of large Automatic replacements while keeping the same mask footprint before feathering.
+- Show a neutral indicator for Select with a hint for checking the connection. Opening Select alone no longer displays a warning color.
+
+### 0.43.0
+
+- Switch generated pictures and Edit or Remove variations with fewer trips to PhotoCraft. Check the visible layers before hiding the previous result and protect undo when the document changes.
+- Compare independent Automatic repairs for signs of a new object. Skip a suspect extra when two choices remain, or show it last when needed for the requested count.
+
+### 0.42.9
+
+- Keep the Recent buttons in place during a layer switch. A second click no longer recalls the previous prompt while PhotoCraft reports the new active layer.
+
+### 0.42.8 (test build)
+
+- Switch between pictures in a new Generate document by clicking its Recent thumbnails. Shift-click to recall the prompt. The shortcuts fall back to prompt recall when the document changes.
+- Show progress as each picture moves into PhotoCraft and explain how many candidates Automatic Edit compares.
+- Give long method names and History entries more room, and keep all five thumbnails accessible on smaller panels.
+- Hover over a clipped prompt to read it in full. Compare shows the original as soon as it is ready and labels each side while it loads.
+
+### 0.42.7
+
+- Keep the Generate and Edit panels in place when the pointer moves over a variation number.
+- Show one result for LaMa and MAT edits. Remember the previous count for other methods and clarify how Automatic compares results.
+- Continue fixed seeds when adding more edits. A fresh run still starts from the seed in Advanced.
+
+### 0.42.6
+
+- Clean up narrow gaps between overlapping straps in Automatic Select while preserving contrasting details.
+- Reconstruct straight diagonal joints and pinstripes in Automatic Remove when the surroundings match the pattern exactly.
+- Place Remove and its selection label closer to the footer by default. Keep manually pinned positions.
+- Keep the Windows controls and Ctrl+Alt+O available while PhotoCraft initializes its menu. Retry sooner after the previous app releases the shortcut.
+
+### 0.42.5
+
+- Measure selection coverage from mask opacity, including feathered edges. A selection with only bounding dimensions shows Measure until its mask is read.
+- Catch brief Ctrl+Alt+O presses on Windows while the editor or companion is active. Leave AltGr text layouts and conflicting shortcuts alone.
+- Route Control+Option+O through the macOS event dispatcher, retry temporary registration failures and verify the editor on attachment.
+- Keep hidden variation counts out of Expand and Remove. Preserve numeric cursors, selection queries and pending selection previews on resize.
+
+### 0.42.4
+
+- Choose one to five variations directly in Generate and Edit. The current count stays highlighted.
+- Keep prompt focus, cursor and selection through compact layout changes. Keep unfinished Expand margins on the correct sides.
+- Follow the PhotoCraft window OpenFill launched on Windows when multiple editors are open.
+- Keep the Joey icon accessible by keyboard on macOS when the toolbar is hidden.
+- Accept Control + Option + O on macOS from the floating panel when the native shortcut misses it. Suppress duplicate toggles.
+
+### 0.42.3
+
+- Protect unfinished mask strokes, grow and feather adjustments when switching tools or opening a panel. Escape undoes the last stroke. Apply or reset the mask to continue.
+- Keep a mask open while it is being applied. A failed apply leaves your edits available for another attempt.
+- Explain when a running operation or pending results prevent opening a panel. Keep Compare visible until the review is complete.
+
+### 0.42.2
+
+- Bring the floating toolbar forward, switch tools, open settings or add a server from the Mac OpenFill menu. Choosing Remove keeps the final action under your control.
+- Improve contrast on Mac buttons. In Computer, Return opens Add server and Escape cancels the form even when focus has moved to another control.
+
+### 0.42.1
+
+- Save a named server in Computer settings without changing the active assignment. Open those settings directly from connection recovery. With per-tool assignments, Check identifies its target.
+- Fit Expand, Select, Refine and references into smaller workspaces on macOS. Results keeps a stable width when paging through five choices.
+- Control+Option+O can toggle the Mac controls while the PhotoCraft instance started by OpenFill has focus. The shortcut is released when you switch away from both apps.
+
+### 0.42.0
+
+- Automatic checks for halos on plain surfaces and lost texture in removals. It also checks the edge of replacements and guards against color shifts when recovering detail. These checks reuse the existing candidates.
+- Two-color edits can cover more of the image when the two regions are distinct.
+- Canvas keeps advanced settings when you switch tools or start a job. An invalid seed stays visible for correction. In Refine, Escape backs out of changes one step at a time. Only cards that support pinning show a pin.
+
+### 0.41.0
+
+- Canvas is the only desktop view. Joey, the OpenFill name, Ctrl+Alt+O and the computer toolbar close button hide the controls. Restore them with Joey or the shortcut. A finished job no longer opens the previous interface.
+- Added movable settings cards for generation and local engine setup. A small editor now shows Joey and restores Canvas when room returns.
+
+### 0.40.0
+
+- Choose from 21 aspect ratios and enter a decimal megapixel target for a new image. Generate previews the supported pixel dimensions. Automatic checks the final local model, including when references change the choice.
+- Fixed the Windows dropdown that could lose the variation count. Generate now reports the returned picture count and where to find the extra layers.
+
+### 0.39.1
+
+- Click Joey or press Ctrl+Alt+O to hide or restore OpenFill. Canvas retains open cards and draft text while hidden. The classic panel remains available through Settings or the OpenFill name.
+
+### 0.39.0
+
+- Generate uses ordered reference images on supported ComfyUI models. The list stays separate from Edit. Automatic checks the model’s capacity before choosing it.
+- Manage models now offers global and per-mode visibility. Generate, Edit and Remove use the same saved choices across Canvas, the classic panel, the browser and Automatic.
+
+### 0.38.0
+
+- Automatic Remove checks for a color shift in the repaired surface and its inner edge. It looks for agreement from two other repairs and requires comparable texture before switching. A thin subject can retain its original shape classification even when the shadow makes the repair area larger.
+- Automatic Edit can promote a better match for a tight replacement or a material change. It checks color coverage and edge movement on eligible local edits and uses the original brightness of the target color as a guide for swaps.
+- These comparisons use results already generated for this request. Manual model choices stay available.
+
+### 0.37.0 trial
+
+- Work from movable Canvas bars for Generate, Select, Edit, Expand and Remove. Click Joey for the classic panel.
+- Refine masks and preview exact expansion margins in image coordinates. Choose a new image or a new layer for Generate.
+- Review variations, compare to the original and save local ratings and notes. Open settings for computers, cloud opt-in, models and toolbar placement.
+
+### 0.36.0 trial
+
+- The Windows Canvas bar floats over PhotoCraft. Each of the six groups can be dragged and remembers its position. Right-click a group to reset it or Shift + right-click to reset all six.
+- Use the selection brush to add or subtract, click Grow to apply the chosen amount, and use the mint Remove button to run. The top controls open the full panel. Right-click Joey there to change layouts.
+
+### 0.35.1 trial
+
+- The panel, dialogs, browser tab and dedicated OpenFill launchers use the mint Joey icon. The standalone PhotoCraft shortcut keeps its existing icon.
+
+### 0.35.0 trial
+
+- Engine now includes an optional Cloud services switch and separate image-upload permission. Both start off. Automatic can use configured fal.ai, OpenRouter, OpenAI, Anthropic and Magnific accounts for eligible jobs.
+- Masked results use the existing PhotoCraft document checks. Manual models and Select stay on the configured engines. Keys can come from environment variables or user-protected storage on Windows.
+
+### 0.34.0 trial
+
+- Automatic Edit can recolor a selected black object or swap two colors in one instruction. It can preview the local result while the other models run. For two colors it checks whether the rendered result put each color in the right place.
+- When shadow and reflection removal is enabled, Automatic can follow a confirmed shadow onto an adjacent surface and take a small bright reflection beneath a glossy object.
+- On broad removals, Automatic can prefer a repair that preserves a distinct wall and floor boundary when two others have lost it.
+- Manual choices and the installed application are unchanged.
+
+### 0.33.0 trial
+
+- Automatic Generate favours the lettering model for a mixed-case accented name on a jar or bottle and recognises requests such as “vertical gold type”. Grouped signs and screen lettering keep their previous treatment.
+- In Automatic Edit, a handful of partially transparent pixels in an otherwise opaque photo no longer veto a clear comparison of changes outside the selection. Actual transparency and custom model choices keep the earlier behavior.
+- Group selection can clear a false patch of background inside a handle when the surrounding object forms a clear opening.
+- With shadow and reflection detection on, Automatic Remove can follow a faint bright reflection when two masks agree beneath the same subject. The smaller margin helps retain shoreline detail.
+- Automatic Remove checks the exposed image for repeated patterns to extend across large objects. The local preview can arrive while other methods finish. The optional shadow check can follow a fading contact shadow and now screens the extra area for nearby edges.
+
+### 0.32.0 trial
+
+- Automatic Remove can reconstruct a large object’s background from clear rows and columns. It checks the prediction against the visible image at two scales. A close match puts Local first and supplies an early preview while the model alternatives finish.
+- With shadow and reflection enabled, Automatic can extend the repair under an object if both sides show the same surface and the dark area touches the object. A separate object across a gap stays outside this check. Soft selections around sparse structures and small repairs with dark marks have separate ranking checks.
+- Select understands inclusive ranges, endpoints and immediate neighbours in groups. Automatic Edit gives more weight to a detailed first replacement when size alone would favour another model. Automatic Generate distinguishes short labels on objects from arranged titles and grouped lettering.
+- Manual model choices, the panel and the icon are unchanged.
+
+### 0.31.0 trial
+
+- Use the contents of quoted lettering, layout instructions and photo context to choose a generator. Keep explicit requests for named models intact.
+- Select by rank or exclusion, and reuse the same set of objects for follow-up requests. Fall back to the literal wording for ambiguous arrangements.
+- Compare small previews of replacement edits for damage outside the subject or excess detail. Keep all the rendered alternatives.
+- Consider Ideogram for smaller objects on moderately textured surfaces. Check for a faint outline on a smooth backdrop when the other two repairs agree closely.
+
+### Automatic choices and speed
+
+- Add an opt-in Automatic generator for engines offering both plain Ideogram and another general model. Prefer Klein for one short quoted phrase, Ideogram for longer copy and layouts. Keep manual model choices and Magic Prompt explicit.
+- Honour late cancellation before opening a newly generated document. Release completed image buffers when their results are no longer needed. A retained layer keeps its own document address for later callbacks.
+- Reuse matching selections and answer simple positional requests, including small counted groups. Protect a named garment or literal inscription from extra attached objects.
+- Distinguish appearance changes from replacements and additions. Give single-line text replacements room between the selected letters. Offer a local colour or block-letter alternative for suitable edits.
+- Rank accepted repairs using mask shape and nearby texture. Drop a leftover grey guide even when it also fails the object-removal check.
+- When the first repair looks markedly different from two others that agree, show the better-supported alternative first. Keep every accepted option. Reuse the small images from the existing removal checks.
+- For tiny selections, try LaMa beside RORem when both are available. Keep a second RORem seed in reserve. Explicit requests for more variations keep the original allocation.
+- Group compatible edit passes and reuse identical inputs within a job. Show an early completed candidate in the existing preview. Clear it on cancellation or failure and release abandoned pixel buffers.
+- Record optional time to first candidate, time to all candidates, and the position of a kept variation in the local choice logs. No prompt text or image data is added to these records.
+
 Ideogram 4.6 Dev joins Generate and Remove, Generate gets a server of its own under Multi-engine, and an edit of empty canvas beside the picture is now an outpaint. The ratings named here come from independent AI raters who saw the results shuffled together without knowing which method made which.
 
 ### Generate

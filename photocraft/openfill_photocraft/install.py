@@ -42,6 +42,7 @@ DESKTOP_ID = "ai.storyteller.photocraft.desktop"
 SEPARATE_ID = "openfill-photocraft.desktop"
 UNINSTALL_ID = "openfill-photocraft-uninstall.desktop"
 MARKER = "X-OpenFill-Launcher=true"
+ICON_DIR = Path("openfill_photocraft/static")
 RELEASES = "https://api.github.com/repos/storytold/photocraft/releases/latest"
 
 
@@ -223,7 +224,11 @@ def entry_for(command: Path, original: str | None, separate: bool, icon: str) ->
             line = "Name=PhotoCraft with OpenFill"
         if separate and key == "MimeType":
             continue  # the separate icon does not take over opening images
+        if separate and (key == "Icon" or key.startswith("Icon[")):
+            continue  # replace PhotoCraft's default and localized icons with one OpenFill icon
         out.append(line)
+    if separate:
+        out.append(f"Icon={icon}")
     out.append(MARKER)
     return "\n".join(out) + "\n"
 
@@ -284,7 +289,7 @@ def install_entry(command: Path, photocraft: str | None, separate: bool) -> Path
             target.rename(backup)  # a PhotoCraft entry of the user's own: put back on uninstall
     sources = [p for p in desktop_sources(photocraft) if p != target]
     original = sources[0].read_text(encoding="utf-8", errors="replace") if sources else None
-    icon = copy_icons(photocraft)
+    icon = str(share_dir() / "app" / ICON_DIR / "joey.png") if separate else copy_icons(photocraft)
     target.write_text(entry_for(command, original, separate, icon), encoding="utf-8")
     refresh_menus(folder)
     return target
@@ -391,10 +396,11 @@ def install_windows(python: str) -> int:
     )
     pythonw = Path(python).with_name("pythonw.exe")
     target = str(pythonw if pythonw.is_file() else python)
+    icon = f"{app / ICON_DIR / 'joey.ico'},0"
     for link in windows_shortcut_paths():
-        make_shortcut(link, target, f'"{app / BOOT}"', app, f"{found[0]},0")
+        make_shortcut(link, target, f'"{app / BOOT}"', app, icon)
         print(f"shortcut: {link}")
-    make_shortcut(windows_uninstall_shortcut(), target, f'"{app / UNINSTALL_BOOT}"', app, f"{found[0]},0")
+    make_shortcut(windows_uninstall_shortcut(), target, f'"{app / UNINSTALL_BOOT}"', app, icon)
     print(f"OpenFill installed in {app}")
     print(f"Open '{WINDOWS_NAME}' from the Start menu or the desktop.")
     print("To remove it: open Uninstall OpenFill for PhotoCraft in the Start menu.")
@@ -483,12 +489,16 @@ def install_mac(python: str) -> int:
             encoding="utf-8",
         )
         executable.chmod(0o755)
+        icon = contents / "Resources" / "joey.icns"
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(app / ICON_DIR / icon.name, icon)
         (contents / "Info.plist").write_bytes(
             plistlib.dumps(
                 {
                     "CFBundleIdentifier": MAC_BUNDLE_ID,
                     "CFBundleName": "PhotoCraft with OpenFill",
                     "CFBundleExecutable": executable.name,
+                    "CFBundleIconFile": icon.name,
                     "CFBundlePackageType": "APPL",
                     "CFBundleVersion": "1",
                     "NSHighResolutionCapable": True,
@@ -507,6 +517,7 @@ def install_mac(python: str) -> int:
     )
     uninstall_executable.chmod(0o755)
     info = plistlib.loads((contents / "Info.plist").read_bytes())
+    info.pop("CFBundleIconFile", None)  # the uninstaller has a separate Resources directory
     info.update(
         CFBundleIdentifier=MAC_BUNDLE_ID + ".uninstall",
         CFBundleName="Uninstall OpenFill for PhotoCraft",

@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -295,6 +296,35 @@ def tell(title: str, text: str, ask: bool = False) -> bool:
     return False
 
 
+def _start_editor_watch(client, watcher, *, background: bool) -> None:
+    """Keep the Windows message loop responsive while PhotoCraft starts drawing."""
+    from openfill_photocraft import menu
+
+    def prepare():
+        # Both operations wait for the editor's frame loop. The optional menu
+        # should never prevent the first document status from reaching Canvas.
+        try:
+            watcher.poll()
+        except ControlError:
+            pass
+        try:
+            labels = menu.install(client)
+            print("Filter > Plug-ins:", ", ".join(labels) or "(this PhotoCraft has no plug-ins)")
+        except ControlError as err:
+            print("menu entries not added:", err)
+
+    def setup():
+        try:
+            prepare()
+        finally:
+            watcher.start()
+
+    if background:
+        threading.Thread(target=setup, name="OpenFill editor setup", daemon=True).start()
+    else:
+        setup()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="openfill-photocraft", description=__doc__.split("\n\n")[0])
     parser.add_argument("files", nargs="*", help="images to open in PhotoCraft")
@@ -414,23 +444,19 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from openfill_photocraft.bar import Bar
 
-            bar = holder["bar"] = Bar(service, watcher, url, profile, api=api)
+            editor_pid = process.pid if process is not None else None
+            if editor_pid is None and sys.platform == "darwin":
+                from openfill_photocraft.mac_shortcut import attached_editor_pid
+
+                editor_pid = attached_editor_pid(args.port, command)
+            bar = holder["bar"] = Bar(service, watcher, url, profile, api=api, editor_pid=editor_pid)
         except Exception as err:  # noqa: BLE001 - no Tk or no display: use the page
             import traceback
 
             traceback.print_exc()
             print("no OpenFill window (", err, "); using the page")
             bar = None
-    try:
-        labels = menu.install(client)
-        print("Filter > Plug-ins:", ", ".join(labels) or "(this PhotoCraft has no plug-ins)")
-    except ControlError as err:
-        print("menu entries not added:", err)
-    try:
-        watcher.poll()  # so the page and the bar know the document from the start
-    except ControlError:
-        pass
-    watcher.start()
+    _start_editor_watch(client, watcher, background=sys.platform == "win32" and bar is not None)
     (profile / COMPANION_FILE).write_text(json.dumps({"pid": os.getpid(), "base": base, "key": key}), encoding="utf-8")
     print(f"OpenFill for PhotoCraft is running: {url}")
     service.warm_up()
@@ -446,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if bar is not None:
-            bar.run(alive)
+            bar.run(alive, editor_pid=editor_pid)
         else:
             while alive():
                 time.sleep(1.0)

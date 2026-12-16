@@ -159,6 +159,24 @@ class HullTests(unittest.TestCase):
         self.assertLess(largest_step(layer_mask(fitted)), 96)
 
 
+class ReplacementEdgeTests(unittest.TestCase):
+    def test_a_large_swap_keeps_detail_in_the_room_without_extending_its_footprint(self):
+        bars = canvas((1000, 860))
+        draw = ImageDraw.Draw(bars)
+        draw.rectangle((200, 130, 300, 730), fill=255)
+        draw.rectangle((200, 630, 800, 730), fill=255)
+        fitted, room = edit_plan.roomy(bars, "swap", 10.0)
+        self.assertTrue(room)
+        self.assertEqual(fitted.getbbox(), (140, 70, 861, 791))
+        self.assertLessEqual(largest_step(fitted), 51)
+        # The upper edge of the new object's room lies 8% of its height above the old one.
+        edge = 130 - round(601 * edit_plan.ROOM)
+        feathered = layer_mask(fitted)
+        self.assertGreaterEqual(feathered.getpixel((240, edge)), 180)
+        self.assertLess(feathered.getpixel((240, edge - 10)), 16)
+        self.assertLess(largest_step(feathered), 96)
+
+
 class GrowthTests(unittest.TestCase):
     """The growth that moves Auto-feather's band off the object keeps out of what the artist left out."""
 

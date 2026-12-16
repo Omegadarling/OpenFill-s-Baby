@@ -1,5 +1,201 @@
 # OpenFill for PhotoCraft development notes
 
+## 0.43.1 · Variation latency and broad repairs · 2026-12-16
+
+The editor processes queued requests once per frame. Two authenticated loopback streams can share that frame. Send one layer operation on the short-lived stream and inspect on the existing one. Require its own matching acknowledgement and validate the observed document before every next change. A stale observation permits a new read only. The serial fallback also avoids write retries. Preserve the existing tab, revision, layer, visibility, selection and undo checks. Do not extend this shortcut to unrelated commands.
+
+Select skips the background inventory. Its old amber dot was a mode label displayed as a warning. Use a neutral dot and point to the explicit check. A successful check is separate from a successful inference.
+
+Automatic Remove reuses the reduced composites. Retain the multiple-method and sparse-mask guards. For broad, low-contrast surfaces check exposure on both sides of the join and inside the repaired area. Preserve consensus on featureless walls. For majority fills, the remainder may be unrelated material. Require modestly stronger light, range and fine detail in the interior and at the seam before changing the lead. Keep structural, color and replacement checks. No extra model calls.
+
+For large subject replacements, the extra mask room already fades. A second broad fade in Auto-feather cuts into new extremities. Shorten only the large synthetic taper. Check the pre-feather footprint, final alpha and nearby tips, including with canvas edges protected. Leave manual masks, recolors and unfeathered swaps alone.
+
+## 0.43.0 · Faster result switching and replacement objects · 2026-12-16
+
+Use the layer tree in ui.inspect when complete. The polling thread shares the client, so keep the short read, show, hide and select sequence together. Check identity and visibility after each write. A successful reply alone cannot guarantee the new layer is visible. The committed Edit/Remove picker needs a precise history boundary to rewind safely. Test a renumbered tab and interrupted switch as well as sequential clicks on five pictures.
+
+Automatic checks the existing reduced composites before committing the ranked repairs. A new, different object can pass the old edge-persistence and grey-guide tests. Compare independent methods only. Look for isolated contours and color, check the other repairs differ from the original, and keep two options wherever possible. When the requested count requires the suspect result, put it last and warn. Preserve all manual runs. Test plain backgrounds and similar surviving shadows alongside large foreground objects.
+
+## 0.42.9 · Generated pictures and comparison · 2026-12-16
+
+The first candidate, 0.42.8, reached the right layer on the first click. During the following watcher delay it could silently recall the previous prompt. Reuse the buttons on position changes. Keep the verified batch linked while the watcher catches up, with a bounded wait and full live checks for every switch. Exercise 5 → 2 → 4 → 2 before supplying a fresh watcher revision. Repeat it with real clicks and check each layer, including the saved PSD.
+
+Verify both the layer bytes and what the user can actually reach. For a New image batch, count every picture in Recent, click picture 5 and then picture 2, and check PhotoCraft visibility, active layer and the position indicator each time. A correct PSD and thumbnail count can coexist with broken buttons. PhotoCraft supports the document argument on layer.list but rejects it on layer.setProps. Use the explicit layer ID, check the active tab before writes, and never activate a different tab to complete a thumbnail click. The test double should reject unexpected arguments. Preserve prompt recall when a document changes and via Shift-click.
+
+Automatic Edit may compare more candidates than the variation setting. Show the planned comparison count. Show transfer progress through the last layer, preserve complete method names and make clipped input text readable on hover. In Compare, render the first snapshot as soon as it arrives. Use copies to preview the original without toggling layers on the artist's canvas.
+
+## 0.42.7 · Variation controls · 2026-12-16
+
+A small movement on a variation button used to move the panel and suppress selection. A button invocation alone misses this. Exercise the card's down, motion and release handlers too. Keep the number buttons out of panel drags, retain the grip and confirm both Generate and Edit. LaMa and MAT in Edit always return one result. Preserve the user's requested count when switching away and disclose that Automatic Edit can compare additional methods. When adding more edits, advance a fixed seed by the number of existing results and keep the original value for a fresh run.
+
+## 0.42.6 · Editor startup and Automatic · 2026-12-16
+
+Let the Windows shortcut start while the first PhotoCraft status request and menu installation are still pending. Retry a brief focus conflict after 100 ms and back off to two seconds. Keep the AltGr and foreground checks. In a Windows editor test, Ctrl+Alt+O toggled the controls once per press, including across maximize and restore. This used simulated input. A slow first status response no longer postponed the shortcut worker. The Remove strip now sits just above the footer by default. It can still cover details near the bottom of a fitted image. Keep user pins intact and use the toggle to inspect behind the bars.
+
+For ordered and counted groups, look for small tapered gaps only beside an existing opening. Require a contrasting rim and agreement with much of the nearby exterior. Sparse matching pixels also occurred on painted details and gave false positives. For large removals, test diagonal translations only when a pattern is verifiable across the entire exposed area. A changed pixel or competing direction must preserve the normal fallback. Exact synthetic tests do not establish a gain on natural textures.
+
+## 0.42.5 · Selection coverage, shortcuts and resizing · 2026-12-16
+
+Keep the rectangle estimate for planning. For the badge and web readout, measure the original full-canvas L mask once, weighting soft edges by opacity. Reuse only a matching document, revision, active layer and bounds. Native PhotoCraft selections supply only dimensions until the mask is read. Offer Measure to open the overlay. Avoid duplicate-document exports during status polling. A rectangle and ellipse with identical bounds measured 25.0% and 19.6%. The suitcase mask measured 33.3%, while its bounds occupied 38.6%.
+
+The Mac physical shortcut worked from PhotoCraft. A targeted Computer Use keypress did not deliver a Carbon event. Look at the native event evidence and test a real keyboard before diagnosing a registration failure. Prefer the dispatcher target, keep local Aqua handling and verify the executable of an attached editor. Windows uses a dedicated Ctrl+Alt+O message queue with foreground checks and no repeat. Avoid registering on layouts that produce text or a dead key from AltGr+O. Preserve other shortcut owners. Registration, cleanup and fake-message tests passed. Live Windows key delivery is still pending.
+
+Preserve numeric field selection and pending Select queries through layout changes. Only Generate and Edit expose Canvas variation counts. A hidden count must not multiply Expand or Remove. Retain explicit counts in the older method and Automatic's internal candidate comparisons. Repeated Tk tests can crash when a mock preview worker retains widgets across root destruction. Flush idle events, stub the unavailable preview in the general bar tests and collect widget cycles on their owning thread. Keep dedicated preview tests.
+
+## 0.42.4 · Keyboard and variations · 2026-12-15
+
+Aqua can translate Control + Option + O into a slashed O. Registering a Carbon hotkey does not guarantee delivery from the panel. Merge the narrow Tk bindings with the native route and suppress duplicate key repeats. The only remaining window when hidden, Joey, must be able to take keys. Tk 9 on macOS needs a titled window with fullsizecontentview for a compact icon without clipped controls. An override window failed the return shortcut. Keyboard toggling in both directions and clicking the icon worked in the disposable Mac session. A simulated key aimed directly at PhotoCraft did not demonstrate the editor route.
+
+Generate and Edit share the visible 1–5 buttons. The old variation menu actually opened and waited for Escape but could not be seen in a targeted Mac capture. Do not infer the model failed to generate. Verify the selected count at submission, in the model output, and in the final layer group. The Mac click-through test of Generate created five distinct composites, first visible, in one history step.
+
+Keep the main native window when switching layouts so prompt focus, caret, selection and scroll survive. Keep raw Expand fields per document and validate them at submission. A blank left field previously restored an old 128 px margin after the right side had been set to 256 px. On Windows bind the tether to the launched editor PID before initial placement and verify cached handles. Keep discovery fallback on attach.
+
+Open issues include very brief Windows shortcut presses while PhotoCraft has focus and a selection percentage describing the bounding rectangle rather than actual selected pixels. Do not take over AltGr or install a desktop keyboard hook. A combined Tk test printed a ThemeChanged teardown warning. Live sessions finished normally.
+
+## 0.42.3 · Protect unsaved masks
+
+Check the draft before replacing a panel or navigating, submitting, changing the selection or requesting removal from the host. Honor a failed navigation. Keep the mask during Apply and retain it after a failed apply. A document change invalidates a stale draft. A busy or reviewing workspace explains why it cannot open a panel without replacing Compare.
+
+For Aqua testing, Tk 9.0.4 may use the physical mouse location for a window event delivered by an independent pointer. Confirm both the received button and its local coordinates. A scoped test build using the event position restored clicking and dragging. Avoid compensating with coordinate offsets in application code. The standard portable package keeps the user's own Tk.
+
+## 0.42.2 · Floating controls and Computer
+
+Mac Aqua 9.0.4 passed all six former width failures and 66 layout measurements. Five results stayed reachable at all 19 tested widths from 420 to 1710 px. Size controls by measured pixels and reserve a stable width for the largest results page. A dark title bar alone leaves weak contrast on native buttons. Test the themed buttons on screen as well as with withdrawn Tk. Older ttk buttons lack the justify option.
+
+The Mac OpenFill menu can reopen a hidden tool and Add Server. Use guarded navigation for Remove so a menu choice cannot submit. Escape should leave focus on Add server and Return should reopen the form. Saving a server must leave the current destination intact. Cancel the drag when concealing a panel so a suppressed button does not stay disabled. Verify the physical shortcut and mouse separately. Per-window remote input can miss the target even with a correct screenshot.
+
+## 0.42.0 · Automatic choices and Canvas
+
+On macOS with Tk Aqua 9.0.4, identical text and padding took 28 more pixels of width and 4 more of height on a button than on a label. Six width checks failed in the original 332-test portable subset. Rechecking the remaining assertions separately passed. Expand goes wide at 800 px but its 889 px content needs another 14 px of workspace. Results goes wide at 900 px. Three choices need 920 px, while the first page of five needs 963 px and the last page is narrower. Test both pages with the real native controls. Prefer reflow based on the largest measured page, keeping the controls stable between pages. Keep the original width checks until the layout is addressed.
+
+On the Mac the shortcut fallback is a Tk binding. Exercise it with both editor focus and companion focus when checking native behavior. A withdrawn Tk test cannot establish frontmost window behavior.
+
+Use the immediate rim alongside the far background for replacements. A removal with a faint halo on a flat surface needs two agreeing peers before changing order. Favor preserved detail only when a texture rescue does not visibly shift color. The larger local color limit is for two explicit, separable colors only. Check the original source, mask and candidate count when comparing orders.
+
+Save Advanced values before panel transitions or submission. Validate the visible seed before dismissing. Mask preview Escape must stop propagation so it can undo a stroke without losing the rest of the draft. A header pin belongs only on cards with pin behavior. Generate on a layer creates a group with one child per variation. Verify children and history in the editor.
+
+The tested NightlyV1 profile disables the control listener. Use the stable editor for OpenFill integration. A listening socket by itself is insufficient to prove an initialized document.
+
+## 0.41.0 · Canvas only
+
+Withdraw the Tk root immediately, before idle updates. Shared widgets still hold model, selection and job state. Never map that root or use it as a settings or error destination. Ignore the retired canvasEnabled, canvasFolded, collapsed, pill_off and told_reopen preferences. An old profile must launch into Canvas. The separate browser option is unchanged.
+
+Use Workspace.conceal to hide the existing windows. Workspace.close destroys cards. Keep gui_hidden for a deliberate hide and canvas_waiting for a temporary lack of space or a missing editor. Retry layout when size or attachment changes without overriding a deliberate hide. Test prompt text, pins, review and card visibility, including after resizing. Include the left Alt key on Windows to avoid interfering with AltGr.
+
+Canvas settings now route Generation and managed Local setup to canvas_engine.generation and canvas_engine.local_engine. Keep validation and error recovery inside Canvas. Use a native test that observes every window map to catch brief flashes. A final visibility assertion alone misses a root or strip that appeared during initialization.
+
+## 0.40.0 · Generate sizes and Windows dropdowns
+
+New image sizing uses 21 standard ratios and decimal MP. Keep the draft MP independent of the snapped output. Use generate_size.dimensions for native and browser previews. The two sides are chosen together against workflow.TXT2IMG_SIZES, including its rounding tolerance. Independent rounding can exceed 4:1 at the edge and cause a second resize. Confirm each grid point is a fixed point of txt2img_size. Managed checkpoints use profile_for and geometry.working_size. Layers still match the selection or canvas.
+
+Recheck the final local model in Service._job for new Generate images with ratio and megapixels. Automatic can change its choice with the prompt, references, visibility or cloud advice. Existing width/height-only callers keep their document dimensions. Do not refresh the server on every native UI tick. The browser drops stale size replies and checks the draft before submit.
+
+On Windows, tk_popup can return before the chosen option's command is delivered. Immediately destroying the menu lost the Generate count. Use canvas_widgets.popup for both Canvas option menus and engine menus. Schedule cleanup on the Tk root after idle so a rebuilt card cannot lose the cleanup callback. A mock that invokes the callback inside tk_popup misses this bug. Keep the delayed dispatch test. Several generated pictures are layers. The completion message counts returned pictures, independent of the four-item Recent prompt history.
+
+## 0.39.1 · Toggle OpenFill visibility
+
+Ctrl+Alt+O or a click on Joey temporarily hides the controls. The small movable logo or a second press restores them. Click the OpenFill name beside Joey or use Settings → Classic panel to open the classic controls. Fold still has its own behavior.
+
+Keep temporary visibility in Bar.toggle_gui and the session-only gui_hidden flag. Workspace.conceal withdraws strips and cards, clears placement caches and keeps the widgets alive. Skip Workspace.sync until restore. Workspace.toggle changes between layouts, and fold or close can discard UI state. Never use show("remove") to restore the interface because that starts a job.
+
+On Windows, Tether.toggle_pressed uses the existing UI queue tick to check a new O press with Control and left Alt only while PhotoCraft or this OpenFill UI is in front. Right Alt can mean AltGr. The Tk fallback on other systems requires OpenFill focus. The browser uses its own focused key handler and restores focus when revealed. For withdrawn Tk test windows, verify the actual binding and exercise the callback directly. Synthetic clicks on unmapped widgets can be dropped.
+
+## 0.39.0 · Generate references and model visibility
+
+Generate now uses explicit attachments on compatible models. Keep Edit and Generate lists separate. A Generate reference starts at 1 because there is no implicit document image. Edit keeps the original target at 1. Freeze the ordered PNGs before launching the job. Reject excess attachments and unsupported models before upload. When attachments are present, only the configured ComfyUI engine can run. Keep cloud advice and generation out of this route. Qwen 2.1 and FIBO 2.0 allow 15 images, H3 allows 5, and FLUX 3 Klein and Ideogram 4.6 allow 4. Require ReferenceMultiLatent for the latter two. Magic Prompt must also accept the images at its caption stage.
+
+Keep `model_modes` separate from the global `hidden_models` list in Settings. A missing override uses the global choice, while an explicit empty list hides the model in every mode. Selecting Global clears the override. Use model_visible for live choices and row_visible for API inventories. Generate includes the legacy text-to-image picker and Edit includes Expand. Select has no catalog picker. Only the managed engine shares fill and removal candidates. Routed engines read the same base preferences. Apply the rules to Automatic, suggestions, defaults and manual picks. Filter by visibility before the reference count and prompt heuristic. Never use capability flags alone to decide visibility.
+
+Locally tested the portable source with 1,222 companion and 757 shared passes, 12 skips across both suites, and 167 additional checks against the unpacked ZIP. Keep the code index metadata out of the archive. The packaging test also checks for hidden paths. Test isolated portable copies with a standalone tests directory when importing test_generate_graph_refs, which normally imports helpers from the tests package.
+
+## 0.38.0 · Automatic repair and edit checks
+
+RemovalChecks keeps original sparse geometry across shadow expansion, checks texture across very large masks and tests for a strong surface tint with two independent repairs. Keep the original selection only as evidence for ranking. Use the full mask when composing pixels. The projected shadow fallback is limited to Automatic and runs after the cast lookup. Leave manual choices and opt-out intact. Edit checks use existing layers and compare a third candidate for material changes. Test paired color changes for brightness as well as hue.
+
+Local Windows tests passed 1,205 companion cases and 747 shared cases. The 12 skipped cases need POSIX, a shell or Torch. For portable replay use the local ComfyUI source id and the unpacked package. The archive matched all 20 fresh private rankings and output pixels in offline replay. Keep the review study, profiles and private engine settings out of the portable ZIP.
+
+## 0.37.0 · Canvas workflows
+
+The remaining Canvas proposals have been approved and implemented. canvas_bar coordinates task, review and settings windows using the existing PhotoCraft tether. canvas_card owns drag, keyboard and scrolling behavior. canvas_layout saves positions relative to screen travel. Expand is accessible from Edit. Mask and expansion previews keep interaction in image coordinates. Click Joey to use the classic controls. Retain separate prompt drafts and keep optional ratings and notes visible per result.
+
+The native job request is a typed object. JSON keys alone must never override generation destination or request a resize. For remote outpainting, prepare the extended image and selection in memory first. Only commit after the existing revision and cancellation checks. Keep must preserve the resize even if history could not be collapsed. Treat an outpaint choice as expand, since fill would rewind it. Tests in test_canvas_work and test_canvas_generation cover these cases.
+
+All 81 Canvas tests passed on Windows against source and the 122-file portable ZIP, with simulated editor and engine state. Verify native focus, document changes, results and cloud setup independently before claiming live integration.
+
+## 0.36.0 · Canvas bar
+
+On Windows, bar.py attaches the six Canvas bar groups to the editor using the existing tether. Keep movement independent per group, persist positions relative to the available screen area, and retain a way back to the full panel. Drag a group to move it, right-click to reset one or Shift + right-click to reset all. Right-click Joey in the full panel to change layouts. The existing panel handles detailed settings, generation, selection, editing and result review while the artist evaluates mockups for those workflows.
+
+Run test_canvas_actions, test_canvas_bar and test_canvas_layout. The 31 tests passed in source and against the 112-file portable ZIP on Windows. Native ownership was checked using hidden test windows. A selection's document bounds cannot reliably anchor it to a point on a zoomed or panned viewport. The movable size label starts near the removal controls. The top Remove tab must navigate without submitting. The mint button submits through the existing removal path.
+
+## 0.35.1 · Joey app icon
+
+Keep the PNG, multi-size ICO and ICNS together under openfill_photocraft/static. The native app and the authenticated browser companion use the same transparent PNG. Embed it in the page to avoid adding a session key to an image URL. Dedicated Windows shortcuts, the separate Linux entry and script-based macOS launchers use the corresponding packaged icon. Preserve signed native bundles and the default PhotoCraft entry. Check test_joey_icon.py and test_joey_install.py with the companion tests. Platform-specific installer checks used staging folders on Windows. The portable 0.35.1 ZIP has 108 files.
+
+## 0.35.0 cloud trial
+
+Cloud services are opt-in for eligible single-result Automatic jobs. The master switch, individual providers and full-canvas uploads default off. Read the setup section in README.md and preserve its privacy and billing boundaries. Manual tools and selection retain the existing engine route. The browser companion checks the existing session key and exposes only redacted provider status. Keys stay in environment variables or Windows user-protected storage. Never include the profile with a build.
+
+Use cloud_settings for consent, cloud_view for the Engine section, cloud_route for deterministic choices, cloud_advice for text-only routing and OpenRouter generation, cloud_images for the other renderers, cloud_http for bounded requests and cloud_jobs for PhotoCraft integration. Keep generated layer masks local. Failures before committing can return to the existing engine. A failed editor write must never trigger a new job. Outpainting can yield a flat gray strip despite covering the mask. Compare texture to the original edge and check flat-sky counterexamples. The test_cloud suites run without real API credentials. Verify API model names and contract changes from provider docs before release. Live service quality is still unrated.
+
+## 0.34.0 Automatic trial
+
+Automatic Edit stages a local preview for eligible dark and paired color edits. Recolor both pigments from the original, check the generated image before changing order, and retain the normal alternatives. Dark buckles and small logos need care. The most useful speed metric is time to a visible preview. Total latency includes the remaining model calls.
+
+Automatic Remove can extend a shadow between surfaces and include a small bright reflection. For broad removals, surface_boundary checks for a missing wall-to-ground join in the first two candidates before promoting the third. The test depends on a near-horizontal join and clean exposed bands. Preserve manual routing, source alpha and the existing shadow toggle. The diagonal stress fixtures showed limited coverage at steep angles.
+
+Local ZIP checks covered extraction, imports and live selection, generation, editing and removal. Portable and shared unittest suites passed with 3 and 9 skips respectively. A fixed-mask replay preserved the full 0.33 layer order in 23 earlier cases. The book and bottle exceptions and two-step insertions stayed experimental due to inconsistent results. Generation and selection defaults stay at 0.33.
+
+## 0.33.0 Automatic trial
+
+The final trial keeps the earlier photo-sign and screen behavior. A tentative change scored better on the development set but worse on four fresh prompts. Mixed-case accented container labels and oriented typography retain the specialist route. In the new 26-prompt set the first choices gained four and lost three. Keep subjective type quality separate from spelling.
+
+The faint reflection fallback in cast.find is Automatic only, with the existing shadow option on. It needs two overlapping, bright, aligned answers underneath a single subject when neither normally passed. Keep the smaller margin. The first swan test removed foreground reeds with a normal shadow margin. The same 101 archived records kept their earlier decisions. The final package ran all four operations on the owner's machines. Private and extracted portable choices matched on the frozen replay tests.
+
+Use the artist's comparisons as a separate signal from blind AI scores. Preserve the two earlier model choices on capitalized groups of labels. For accented containers, watch for invented small text under a correct main line. In photos of signs, verify the mounts and supports too.
+
+The edit check now tolerates rare alpha outliers in an otherwise opaque photo so that severe spill is measured. Keep the limits on missing opacity, complete holes and the extent of the outliers. A group selection with high overlap can still have an obvious false bridge across an opening. Check false positives inside the handle separately and clean stray disconnected pixels when building fixtures.
+
+In Automatic removal, try periodic_background only when the earlier gradient model fails and clean copies of the pattern are exposed. Validate every visible region at native resolution. A damaged motif must veto the reconstruction. Shadow expansion requires a confirmed contact, a lighter edge, an opaque surface and a bounded area. Protect neighbours at full contrast. Compare the actual mask against an adjacent differently coloured object, as the raw blurred estimate can include part of it.
+
+## 0.32.0 Automatic candidate
+
+Automatic ranks accepted variations after the individual model calls. The earlier AI panel often found the same failure across the whole trio. For large objects, look at the support and the background as well as ranking. Test `backdrop` against known clean plates, both simple and irregular. Source rows and columns must miss the subject. The full-resolution check catches detail that vanishes in the thumbnail. Keep the original removal mask and the generated alternatives.
+
+Only use `contact_shadow` inside the existing shadow option for Automatic when the model did not already attach a shadow. Avoid learning a shadow from the blurred sample alone. A dark, separate rectangle across a gap looked attached after downsampling, so also compare the actual edge brightness. See `test_auto_backdrop.py`. The small dark-mark rule was harmful outside 1–3% of the frame. Keep its size limit and the older outlier check.
+
+Test group queries with a cold first request and repeated requests. Exact scene geometry matters. Measure text accuracy alongside appearance for Generate and preserve the spill and detail guards on object swaps.
+
+## 0.31.0 Automatic candidate
+
+- Test Generate with visible model IDs, accented quotes, signs, empty designs, precise codes, and multi-label photos. Compare both exact text and image ratings. Sending every short label with symbols to a lettering model increased latency and hurt some otherwise finished images. A photograph inside a poster is still a layout.
+- Select recognises explicit ordinals and same-noun exclusions in selection_description.py. Keep the broad noun result and exact fallback separate in wevisone.py. Reject uncertain geometry instead of guessing a rank. Verify clicks and boxes separately.
+- Run the optional edit_check only after the normal Replace, Qwen and Preserve trio succeeds. It can change the order of a default object swap. Reuse the original selection share for the 15–30% range. Require real change and detail in the alternative, and watch for excessive spill outside the subject. It cannot tell whether the new subject is correct. Keep the fallback and the other layers. Use reduced composites. Tolerate slight alpha noise in photos but skip meaningful transparency and oversized checks.
+- Moderate texture can justify a different repair on a compact subject covering 1–3% of the frame. Broadly preferring Ideogram on all textured images disagreed with earlier artist ratings for cobbles and a cable. Restrict the small-subject change to the studied range. A faint ghost also needs close agreement between alternatives and evidence of a stronger rim on the original leader. A small colour difference alone is insufficient.
+
+## 0.30.0 Automatic candidate
+
+- Keep cached removal previews inside one RemovalChecks object. Compare only accepted independent repairs in the expected FLUX 3, Ideogram, RORem order. Prefer the second candidate if the first differs from each of the others by at least 10 on an 8-bit scale and at least 1.35 times the distance between the other two. Compare blurred images inside the selected core. Leave sparse masks, manual methods, missing families and all later alternatives alone. A multiplier of 1.25 reversed too many good choices in testing.
+- Premultiplied RGBA resizing can allocate a second full image. Process large previews in strips with overlapping source rows and a shared sample grid. The output should match a full resize within rounding. Always use the original layer pixels and masks for the final commit.
+
+- Check the extent of the cleaned box matte, including faint disconnected parts. A solid core inside a box can hide a second translucent object in the cached full image. A halo beyond three pixels calls for the original close-up. For positions and counts, look for any substantial gap separating meaningful areas, as an unrelated speck can be farther away than the gap between objects. Ordinals and centre requests must stay with the model.
+- When a render finishes but the image download is interrupted, only the read-only image fetch can repeat once within its remaining timeout. A failure to submit a prompt gives no assurance that the server never received it. Keep the submission separate and never replay it from the download path.
+- Exercise quoted commands and negated prompts across both generation and editing. A quoted instruction can be the desired wording. BOLDER or OUTLINED without quotes can be a style change. The local block-letter shortcut must opt out on ambiguous styles.
+
+- Generate keeps Klein for one short quoted phrase. On paired local renders, longer type showed a stronger advantage for plain Ideogram. Preserve the exact prompt, honour visibility and never enable Magic Prompt implicitly.
+- A tight box can reuse one unambiguous, contained, full-resolution instance from a prior click on the exact same frame. An earlier answer for that crop has priority. Avoid the shortcut for fine, overlapping, faint or scaled-down instances. Counted queries should fall back to the original words when a single mask contains separate objects.
+- Keep layer ownership free of reference cycles. After a batch ends, a retained layer only needs a document address, shift and colour profile. Confirm the layer still works after its original PCImage goes away. Also check cancellation just before opening a new document, and after the first file is opened.
+- For text replacement, unselected graphics in the line can be intentional. Refuse widening when another block of contrasting ink lies between the letters.
+
+- Read the shared engine from `gimp-openfill/openfill`. Its model discovery shares metadata only within one scan. A later scan can prefetch a few previously needed names, but must read fresh data. Recheck before submitting. Keep the bounded retry for an overlapping transient error. Test unavailable, hidden and incomplete inventories as well as the fast path.
+- `job_inputs.py` scopes encoded pixels and upload handles to a synchronous job. Include the pixel digest and server identity. A crop can change without moving. Never retain an image or uploaded handle across jobs here.
+- `selection_cache.py` is separate. Answers are bounded by size and tied to the source, encoder, image and request. `selection_description.py` limits automatic position resolution to distinct, comparable instances. Do not split a fused silhouette or infer a count from a loose spatial reference. Literal wording and garments can pick up neighbouring letters or the whole wearer if broadly expanded.
+- Keep Generate routing opt-in. The general generator did well on counting and positions in a separate comparison. A blanket detour for all complex compositions added latency. Do not silently opt into Magic Prompt.
+- Automatic Edit preserves model settings, seeds and presentation order when grouping compatible runs. Cover partial failure late in a batch. The local alternatives require a simple, unambiguous instruction. `word_line.py` can fill gaps in a single line of selected lettering for the render while `local_text.py` still needs the original ink. Never rasterize a replacement using a bundled proprietary font.
+- Rank only accepted normal removal candidates in `removal_check.py`. Keep the generated artist table separate. A smoother result on a scratched or textured surface can be worse. Extra dark-area expansion outside the tested cast and rim masks erased some nearby graphics and remains excluded.
+- Do not commit staged layers for preview. The progress preview is an approximation and can differ from the first ranked result. Composite transparency before displaying, invalidate canceled frames and retain the last committed layer ownership for callbacks. Choice logs use zero-based `kept_index` and optional `preview_ms` and `ready_ms`. Do not infer a new star rating from those logs.
+- Run the companion tests with `python -B -m unittest discover -s photocraft/tests` and shared tests with `python -B -m unittest discover -s tests -t .` from the repository root with the shared package on PYTHONPATH. Build the portable companion from the checkout with `tools/make_photocraft_zip.py`. No engine, user profile, local review data or private server mappings belong in that package.
+
 Automatic Remove is a two-result plan since November 22, 2026 (unreleased). `removal_plan.py` turns the selection's share of the picture into an ordered list of methods from `removal_table.py`, a data file of artist ratings; `Service._remove_auto` runs them until two repairs pass `removal_check.object_remains` (edge persistence above `quality.STILL_THERE`), holds each out of `image.pending` until all are ready because inserting results commits earlier pending layers, and labels each layer with its method for the thumbnails. The plan applies only when the engine can return two results for every selection size; otherwise the earlier H3 and scene advice stands. `removal-choices.jsonl` in the profile records the methods offered and the one kept. `tests/test_auto_removal.py` covers the plan, the check and the service path.
 
 The public repository was renamed to `Omegadarling/OpenFill-s-Baby` on November 15, 2026. GitHub normalized the requested name, **OpenFill's Baby**, for its URL. Current documentation uses the new URL and project title; application profiles, Python packages and released installer filenames retain their existing names. This repository/documentation rename does not change the application version.

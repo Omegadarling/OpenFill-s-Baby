@@ -388,13 +388,14 @@ class SettingsViews:
 
 
 class ReferenceView(tk.Frame):
-    """The optional ordered images attached to the next prompted edit."""
+    """Separate ordered image lists for Generate and for prompted edits."""
 
     def __init__(self, bar: Bar, parent: tk.Misc) -> None:
         super().__init__(parent, bg=BG, bd=0, highlightthickness=0)
         self.bar = bar
         self.rows: list[dict] = []
         self.limit, self.syntax = 0, ""
+        self.mode = "fill"
         self.adding = False
         self._shown: tuple = ()
         self.help = ui.small(self, "")
@@ -403,16 +404,14 @@ class ReferenceView(tk.Frame):
         self.list.pack(fill="x")
         self.add = ui.Button(self, "Add reference images", self._choose, "secondary")
         self.add.pack(anchor="w", pady=(8, 0))
+        self.clear = ui.Button(self, "Clear list", self._clear, "secondary")
+        ui.tip(self.clear, "Remove every attachment from this mode. The files stay on disk.")
         self.note = ui.small(self, "", BAD)
         from .file_drop import accept_file_drops
         from .references import MAX_REFERENCES
 
-        if accept_file_drops(
-            self.add,
-            lambda paths: bar.call_soon(self._add_files, paths),
-            lambda message: bar.call_soon(self.say, message),
-            MAX_REFERENCES,
-        ):
+        if accept_file_drops(self.add, lambda paths: bar.call_soon(self._add_files, paths),
+                             lambda message: bar.call_soon(self.say, message), MAX_REFERENCES):
             self.add.set(label="Drop images here or click to add", width=CW)
         ui.tip(self.add, CONTROLS["refs.add"])
 
@@ -425,28 +424,44 @@ class ReferenceView(tk.Frame):
 
     def refresh(self, limit: int, syntax: str, busy: bool) -> None:
         self.limit, self.syntax = limit, syntax
-        self.rows = self.bar.service.reference_rows()
+        mode = "generate" if self.bar.tab.get() == "generate" else "fill"
+        if mode != self.mode or (self._shown and self._shown[0] != limit):
+            self.say("")
+        self.mode = mode
+        self.rows = self.current_rows()
         count = len(self.rows)
         self.add.set(disabled=busy or self.adding or count >= limit)
-        if limit and syntax:
-            help_text = (
-                f"The PhotoCraft image is {syntax.replace('N', '1')}. "
-                f"Name the added images in your prompt using the labels below. "
-                f"Up to {limit} extra images for this model."
-            )
+        self.clear.set(disabled=busy or self.adding)
+        if count and not self.clear.winfo_manager():
+            self.clear.pack(anchor="w", pady=(6, 0), after=self.add)
+        elif not count and self.clear.winfo_manager():
+            self.clear.pack_forget()
+        if mode == "generate":
+            if limit:
+                help_text = f"{count} of {limit} references for Generate. "
+                if count > limit:
+                    help_text += "Remove extra images or switch models."
+                elif syntax:
+                    help_text += f"Refer to them in order, starting with {syntax.replace('N', '1')}."
+                else:
+                    help_text += "Describe how to use each image in order."
+            else:
+                help_text = ("Choose a model that takes references or clear this list to generate."
+                             if count else "Choose a model that takes references to attach images.")
+        elif limit and syntax:
+            help_text = (f"The PhotoCraft image is {syntax.replace('N', '1')}. "
+                         f"Name the added images in your prompt using the labels below. "
+                         f"Up to {limit} extra images for this model.")
             if count > limit:
                 help_text += " Remove extra images before running the edit."
         elif count:
             help_text = "These references are kept for this session. The selected model runs without them."
         else:
-            help_text = "Choose a Qwen or FIBO edit model to attach extra images."
+            help_text = "Choose a Qwen or FIBO edit model, or another model that accepts references."
         if self.help.cget("text") != help_text:
             self.help.configure(text=help_text)
-        key = (
-            tuple(tuple(row.get(field) for field in ("id", "name", "width", "height")) for row in self.rows),
-            syntax,
-            busy,
-        )
+        key = (limit, mode, tuple(tuple(row.get(field) for field in ("id", "name", "width", "height")) for row in self.rows),
+               syntax, busy, self.adding)
         if key == self._shown:
             return
         for child in self.list.winfo_children():
@@ -463,21 +478,29 @@ class ReferenceView(tk.Frame):
             ):
                 button = ui.Button(buttons, text, command, "secondary", width, 28)
                 button.pack(side="left", padx=(4, 0))
-                button.set(disabled=busy or disabled)
+                button.set(disabled=busy or self.adding or disabled)
                 ui.tip(button, CONTROLS[about])
-            token = syntax.replace("N", str(index + 2)) if syntax else f"Reference {index + 1}"
+            token = self.token(index)
             ui.small(box, f"{token}  {row['name']}\n{row['width']} × {row['height']}", wrap=CW - 155).pack(
-                side="left", fill="x", expand=True
-            )
+                side="left", fill="x", expand=True)
         self._shown = key
+
+    def token(self, index):
+        if self.syntax:
+            return self.syntax.replace("N", str(index + (1 if self.mode == "generate" else 2)))
+        return f"Reference {index + 1}"
+
+    def current_rows(self):
+        service = self.bar.service
+        return service.reference_rows("generate") if self.mode == "generate" else service.reference_rows()
 
     def _choose(self) -> None:
         from tkinter import filedialog
 
         paths = filedialog.askopenfilenames(
-            parent=self.bar.root,
-            title="Add reference images",
-            filetypes=(("Images", ("*.png", "*.jpg", "*.jpeg", "*.webp")), ("All files", "*.*")),
+            parent=self.bar.root, title="Add reference images",
+            filetypes=(("Images", ("*.png", "*.jpg", "*.jpeg", "*.webp")),
+                       ("All files", "*.*")),
         )
         self._add_files(paths)
 
@@ -485,36 +508,47 @@ class ReferenceView(tk.Frame):
         if not paths:
             return
         if self.bar.service.busy():
-            self.say("Wait for the current edit before adding reference images.")
+            self.say("Wait for the current job before adding reference images.")
             return
         if self.adding:
             self.say("Wait for the current reference images to load.")
             return
         if not self.limit:
-            self.say("Choose a Qwen or FIBO edit model to attach extra images.")
+            self.say(self.help.cget("text") if self.mode == "generate" else
+                     "Choose a Qwen or FIBO edit model, or another model that accepts references.")
             return
-        if len(self.bar.service.reference_rows()) + len(paths) > self.limit:
-            self.say(f"This model allows up to {self.limit} additional images.")
+        if len(self.current_rows()) + len(paths) > self.limit:
+            noun = "image" if self.limit == 1 else "images"
+            self.say(f"This model accepts up to {self.limit} reference {noun}.")
             return
+        mode = self.mode  # The user may change tabs before the files finish decoding.
         self.adding = True
         self.bar._fill_models()
 
         def add_files() -> None:
             try:
-                self.bar.service.add_reference_files(paths)
+                if mode == "generate":
+                    self.bar.service.add_reference_files(paths, mode)
+                else:
+                    self.bar.service.add_reference_files(paths)
             except Exception as err:  # noqa: BLE001 - displayed in the reference section
-                self.bar.call_soon(self._finish_add, str(err))
+                self.bar.call_soon(self._finish_add, str(err), mode)
             else:
-                self.bar.call_soon(self._finish_add, "")
+                self.bar.call_soon(self._finish_add, "", mode)
 
         threading.Thread(target=add_files, daemon=True).start()
 
-    def _finish_add(self, message: str) -> None:
+    def _finish_add(self, message: str, mode: str) -> None:
         self.adding = False
-        self.say(message)
+        if mode == self.mode:
+            self.say(message)
+        elif message:
+            self.bar._say(message, BAD)
         self.bar._fill_models()
 
     def _change(self, path: str, body: dict) -> None:
+        if self.mode == "generate":
+            body["mode"] = self.mode
         try:
             self.bar.api.post(path, body)
         except Exception as err:  # noqa: BLE001 - displayed in the reference section
@@ -522,6 +556,9 @@ class ReferenceView(tk.Frame):
         else:
             self.say("")
         self.bar._fill_models()
+
+    def _clear(self) -> None:
+        self._change("/api/references/clear", {})
 
     def _remove(self, reference_id: str) -> None:
         self._change("/api/references/remove", {"id": reference_id})
@@ -534,6 +571,25 @@ class ReferenceView(tk.Frame):
             self._change("/api/references/order", {"ids": ids})
 
 
+def visibility_key(settings):
+    """Track preference changes between inventory refreshes, including changes from the web panel."""
+    modes = getattr(settings, "model_modes", {})
+    return tuple(settings.hidden_models), tuple((key, tuple(value)) for key, value in modes.items())
+
+
+def visibility_row(settings, row):
+    """The current user's preferences take precedence over stale, cached inventory rows."""
+    modes = getattr(settings, "model_modes", {})
+    return row | {"visible": row["id"] not in settings.hidden_models, "visibleModes": modes.get(row["id"])}
+
+
+def visibility_scope(row, scope):
+    """Switching to per-mode starts with the existing global preference in every supported tool."""
+    if scope == "Global":
+        return {"visible": bool(row["visibleModes"])}
+    return {"modes": list(row["supportedModes"]) if row["visible"] else []}
+
+
 class ModelsView(tk.Frame):
     """This computer, the installed models and the ones to download, and the Hugging Face key."""
 
@@ -543,7 +599,8 @@ class ModelsView(tk.Frame):
         self.hardware = ui.small(self, "Looking...")
         self.hardware.pack(fill="x", pady=(12, 0))
         ui.tip(self.hardware, CONTROLS["models.hardware"])
-        ui.small(self, "Uncheck a model to hide it from the edit dropdown.").pack(fill="x", pady=(4, 0))
+        ui.small(self, "Global applies to every supported tool. Choose Per mode to show a model only where you want it.").pack(
+            fill="x", pady=(4, 0))
         self.note = ui.small(self, "")
         self.installed_title = ui.caption(self, "Installed")
         self.installed = ui.Box(self)
@@ -580,10 +637,8 @@ class ModelsView(tk.Frame):
         line = hardware or facts.get("comfy_problem") or ("Looking..." if not facts.get("error") else facts["error"])
         if self.hardware.cget("text") != line:
             self.hardware.configure(text=line)
-        hidden = set(self.bar.service.app.settings.hidden_models)
-        rows = [
-            r | {"visible": r["id"] not in hidden} for r in facts.get("rows") or [] if r["runnable"] or r["installed"]
-        ]
+        rows = [visibility_row(self.bar.service.app.settings, r) for r in facts.get("rows") or []
+                if r["runnable"] or r["installed"]]
         installed = [r for r in rows if r["installed"]]
         installed.sort(key=lambda r: (not r["runnable"], not r["active"], r["name"].lower()))
         available = sorted((r for r in rows if not r["installed"]), key=lambda r: r["name"].lower())
@@ -638,6 +693,8 @@ class ModelsView(tk.Frame):
             bool(row.get("missing_nodes")),
             row.get("neededBy", ""),
             row.get("visible", True),
+            row.get("visibleModes"),
+            row.get("supportedModes"),
         )
 
     def _build(self, installed: list[dict[str, Any]], available: list[dict[str, Any]]) -> None:
@@ -724,19 +781,55 @@ class ModelsView(tk.Frame):
 
         ui.tip(names, model_tip(row["id"], [row]))
         if row["installed"] and row["runnable"]:
-            visibility = ui.Checkbox(body, "Show in dropdown", CW - 26)
-            visibility.set(row.get("visible", True))
-            visibility.configure(takefocus=True)
-            visibility.bind("<space>", lambda _event: visibility.set(not visibility.get()))
-            visibility.pack(anchor="w", pady=(4, 0))
-            ui.tip(visibility, CONTROLS["models.visible"])
-            visibility.var.trace_add("write", lambda *_args: self._visibility(row["id"], visibility.get()))
-            parts["visibility"] = visibility
+            self._visibility_controls(body, row, parts)
         self._rows[row["id"]] = parts
 
-    def _visibility(self, model_id: str, visible: bool) -> None:
+    def _visibility_controls(self, parent, row, parts):
+        line = ui.frame(parent)
+        line.pack(fill="x", pady=(4, 0))
+        modes = row.get("visibleModes")
+        supported = row.get("supportedModes", ())
+        scope = "Global" if modes is None else "Per mode"
+        if supported or modes is not None:
+            def change(value):
+                if value != scope:
+                    self._visibility(row["id"], visibility_scope(row, value))
+
+            picker = ui.Select(line, 102, change)
+            picker.set_values(["Global", "Per mode"])
+            picker.set(scope)
+            picker.configure(takefocus=True)
+            picker.bind("<space>", lambda _: picker.toggle())
+            picker.pack(side="left", padx=(0, 8))
+            picker.set_tips(CONTROLS["models.visible"])
+            parts["scope"] = picker
+
+        def check(label, checked, width):
+            widget = ui.Checkbox(line, label, width)
+            widget.set(checked)
+            widget.configure(takefocus=True)
+            widget.bind("<space>", lambda _event: widget.set(not widget.get()))
+            widget.pack(side="left")
+            ui.tip(widget, CONTROLS["models.visible"])
+            return widget
+
+        if modes is None:
+            box = parts["visibility"] = check("Show in dropdown", row["visible"], 190)
+            box.var.trace_add("write", lambda *_: self._visibility(row["id"], {"visible": box.get()}))
+        else:
+            boxes = parts["modes"] = {}
+            width = sum(ui.fonts(line).body.measure(m.title()) + 33 for m in supported)
+            if width > CW - 26 - 110:
+                line = ui.frame(parent)
+                line.pack(fill="x")
+            for mode in supported:
+                box = boxes[mode] = check(mode.title(), mode in modes, ui.fonts(line).body.measure(mode.title()) + 33)
+                box.var.trace_add("write", lambda *_: self._visibility(
+                    row["id"], {"modes": [m for m, item in boxes.items() if item.get()]}))
+
+    def _visibility(self, model_id: str, change: dict) -> None:
         try:
-            self.bar.api.post("/api/models/visibility", {"id": model_id, "visible": visible})
+            self.bar.api.post("/api/models/visibility", {"id": model_id, **change})
         except Exception as err:  # noqa: BLE001 - restore the persisted checkbox on failure
             self.say(str(err), BAD)
             self._rows[model_id]["key"] = None
@@ -855,9 +948,14 @@ class EngineView(tk.Frame):
         ui.tip(self.stop_button, CONTROLS["engine.stop"])
         ui.tip(self.logs_button, CONTROLS["engine.logs"])
         self.result = ui.small(self, "")
+        from .cloud_view import CloudView
+
+        self.cloud = CloudView(self, bar.service)
+        self.cloud.pack(fill="x", before=self.pack_slaves()[0], pady=(8, 4))
         self.sync_source()
 
     def sync_source(self) -> None:
+        self.cloud.refresh()
         app = self.bar.service.app
         if hasattr(self, "assignments"):
             self.assignments.refresh()

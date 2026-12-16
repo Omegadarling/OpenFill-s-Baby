@@ -20,7 +20,7 @@ def core_files() -> set[str]:
     return {
         p.relative_to(CORE).as_posix()
         for p in CORE.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".pyo")
+        if p.is_file() and not make_photocraft_zip.SKIP_PARTS.intersection(p.parts) and p.suffix not in (".pyc", ".pyo")
     }
 
 
@@ -71,6 +71,7 @@ class PhotoCraftZipTests(unittest.TestCase):
         ):
             self.assertIn(need, self.names)
         self.assertFalse([n for n in self.names if "/tests/" in n or "/e2e/" in n or n.endswith(".pyc")])
+        self.assertFalse([n for n in self.names if any(part.startswith(".") for part in Path(n).parts)])
 
     def test_the_core_copy_is_the_repository_core(self):
         for rel in ("app.py", "supervisor.py", "comfy_setup.py"):

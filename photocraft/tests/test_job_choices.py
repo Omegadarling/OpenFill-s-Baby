@@ -234,13 +234,13 @@ class EditChoicesTests(unittest.TestCase):
 
         seen, after = self.padded("Add a potted cactus here.")
         self.assertEqual([(model, padding) for model, _words, _seed, padding in seen],
-                         [(TURBO_ID, None), (QWEN21_LIGHTNING_ID, edit_plan.TIGHT), (TURBO_ID, None)])
+                         [(TURBO_ID, None), (TURBO_ID, None), (QWEN21_LIGHTNING_ID, edit_plan.TIGHT)])
         self.assertEqual(after, {})   # the next job sees the usual crop
         # Lettering in a drawn box: planned as before, every model given the words as typed, no tight crop.
         seen, after = self.padded("Add a sign reading 'Open here'")
         self.assertEqual(seen, [(TURBO_ID, "Add a sign reading 'Open here'", 7, None),
-                                (QWEN21_LIGHTNING_ID, "Add a sign reading 'Open here'", 7, None),
-                                (TURBO_ID, "Add a sign reading 'Open here'", 7, None)])
+                                (TURBO_ID, "Add a sign reading 'Open here'", 7, None),
+                                (QWEN21_LIGHTNING_ID, "Add a sign reading 'Open here'", 7, None)])
         self.assertEqual(after, {})
         # A random seed stays random for every edit, the second FIBO Replace too.
         seen, _after = self.padded("Add a potted cactus here.", seed=-1)

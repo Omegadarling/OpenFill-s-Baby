@@ -296,9 +296,12 @@ class PlanTests(Pinned):
                 if removal_plan.first_method(set(engine)) is not None:   # the full plan: told as 0.27.0 told it
                     self.assertEqual(removal_plan.tip(set(engine)), TIP, engine)
 
-    def test_every_method_installed_keeps_0270s_plan(self):
+    def test_tiny_pair_diversifies_only_when_both_methods_are_visible(self):
         self.assertEqual(removal_plan.first_method(EVERY), FLUX3_KLEIN_ID)
-        self.assertEqual(removal_plan.steps(0.005, EVERY), [(ROREM_ID, 2), (QWEN21_LIGHTNING_ID, 1), (LAMA_ID, 1)])
+        self.assertEqual(removal_plan.steps(0.005, EVERY), [(ROREM_ID, 1), (LAMA_ID, 1), (QWEN21_LIGHTNING_ID, 1)])
+        self.assertEqual(removal_plan.made(0.005, EVERY), ([ROREM_ID, LAMA_ID], 2))
+        self.assertEqual(removal_plan.steps(0.005, EVERY, 3), removal_plan._table_steps(0.005, EVERY))
+        self.assertEqual(removal_plan.steps(0.005, EVERY - {LAMA_ID})[0], (ROREM_ID, 2))
         for share in (0.03, 0.2):
             self.assertEqual(removal_plan.steps(share, EVERY), [(FLUX3_KLEIN_ID, 1), (ROREM_ID, 2), (QWEN21_LIGHTNING_ID, 1)])
         for share in (0.005, 0.03, 0.2):
@@ -490,8 +493,27 @@ class CascadeTests(Pinned):
         self.assertEqual([layer.label for layer in layers], ["Qwen"])
         self.assertTrue(svc.state.notices[0].endswith("Automatic went on to the next method."), svc.state.notices[0])
 
-    def test_every_method_installed_runs_0270s_cascade(self):
-        for share, expected, stages in ((0.005, [(ROREM_ID, 2)], [(0, 2)]), (0.03, [(FLUX3_KLEIN_ID, 1), (ROREM_ID, 1)], [(0, 2), (1, 2)]),
+    def test_tiny_fallback_takes_next_seed_only_after_a_successful_engine_call(self):
+        for fail, expected in (
+            ({LAMA_ID}, [(ROREM_ID, 7), (LAMA_ID, 7), (ROREM_ID, 8)]),
+            ({ROREM_ID}, [(ROREM_ID, 7), (LAMA_ID, 7), (QWEN21_LIGHTNING_ID, 7)]),
+        ):
+            svc = service(EVERY, BOXES[0.005], fail=fail)
+            with patch.object(svc.app, "generative_fill", wraps=svc.app.generative_fill) as render:
+                _, layers = self.remove(svc)
+            self.assertEqual([(c.args[6], c.args[5]) for c in render.call_args_list], expected)
+            self.assertEqual(len(layers), 2)
+        for count, hidden, expected in (
+            (1, [LAMA_ID], [(ROREM_ID, 2)]),
+            (3, [], [(ROREM_ID, 2), (QWEN21_LIGHTNING_ID, 1)]),
+        ):
+            svc = service(EVERY, BOXES[0.005], hidden=hidden)
+            self.remove(svc, count)
+            self.assertEqual(svc.calls, expected)
+
+    def test_every_method_installed_runs_two_complementary_repairs(self):
+        for share, expected, stages in ((0.005, [(ROREM_ID, 1), (LAMA_ID, 1)], [(0, 2), (1, 2)]),
+                                        (0.03, [(FLUX3_KLEIN_ID, 1), (ROREM_ID, 1)], [(0, 2), (1, 2)]),
                                         (0.2, [(FLUX3_KLEIN_ID, 1), (ROREM_ID, 1)], [(0, 2), (1, 2)])):
             svc = service(EVERY, BOXES[share])
             _image, layers = self.remove(svc)

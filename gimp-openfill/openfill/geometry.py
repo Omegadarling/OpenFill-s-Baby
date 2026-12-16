@@ -562,6 +562,35 @@ def layer_mask_grow(mask: MaskParams, removal: bool) -> int:
     return max(1, min(mask.grow_image, mask.feather_image))
 
 
+def _flatten_pillow(rgba, alpha, image, chops):
+    """Use integer histograms for the exact alpha-weighted mean, including half-even ties."""
+    size = (len(alpha), 1)
+    # Both are read-only here. Avoid copying another five bytes per pixel.
+    source = image.frombuffer("RGBA", size, rgba, "raw", "RGBA", 0, 1)
+    mask = image.frombuffer("L", size, alpha, "raw", "L", 0, 1)
+    counts = mask.histogram()
+    total = sum(i * n for i, n in enumerate(counts))
+    if not total:
+        return b"\x80\x80\x80\xff" * len(alpha)
+
+    def squares(hist):
+        return sum(i * i * n for i, n in enumerate(hist))
+
+    def channel_mean(channel):
+        band = source.getchannel(channel)
+        if counts[0] + counts[255] == len(alpha):
+            return round(sum(i * n for i, n in enumerate(band.histogram(mask))) / counts[255])
+        # 2 * a * b = a² + b² - |a - b|². Pillow's multiply would round each pixel.
+        products = squares(band.histogram()) + squares(counts) - squares(chops.difference(band, mask).histogram())
+        return round(products / (2 * total))
+
+    mean = tuple(channel_mean(i) for i in range(3))
+    out = image.new("RGBA", size, (*mean, 255))
+    out.paste(source, mask=mask)
+    out.putalpha(255)
+    return out.tobytes()
+
+
 def flatten_over_mean(rgba: bytes) -> bytes:
     """Composite RGBA pixels over the alpha-weighted mean colour of the visible
     ones and return opaque RGBA. Models read RGB only, so transparent pixels
@@ -570,6 +599,13 @@ def flatten_over_mean(rgba: bytes) -> bytes:
     n = len(alpha)
     if n == 0 or alpha.count(255) == n:
         return rgba
+    if n >= 1024 and n * 4 == len(rgba):
+        try:
+            from PIL import Image, ImageChops
+        except ImportError:
+            pass  # The shared engine also runs in GIMP without Pillow.
+        else:
+            return _flatten_pillow(rgba, alpha, Image, ImageChops)
     total = sum(alpha)
     if total == 0:
         mean = (128, 128, 128)

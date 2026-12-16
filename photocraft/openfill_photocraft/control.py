@@ -38,10 +38,18 @@ class ControlClient:
         self.host, self.port, self.token_file, self.timeout = host, port, Path(token_file), timeout
         self._sock: socket.socket | None = None
         self._file = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._next_id = 0
         self._last = 0.0
         self.on_wait: Callable[[bool], None] | None = None  # told when PhotoCraft stops and resumes answering
+
+    def sequence(self):
+        """Keep background polls out of a short sequence of dependent calls.
+
+        Only serializes this client's threads. The editor remains interactive,
+        so callers must still check for document changes between writes.
+        """
+        return self._lock
 
     # connection -----------------------------------------------------------
 
@@ -72,9 +80,16 @@ class ControlClient:
         self._file = self._sock = None
 
     def _exchange(self, message: dict[str, Any]) -> dict[str, Any]:
+        self._send(message)
+        return self._receive()
+
+    def _send(self, message):
         assert self._file is not None
         self._file.write((json.dumps(message) + "\n").encode("utf-8"))
         self._file.flush()
+
+    def _receive(self):
+        assert self._file is not None
         line = self._file.readline()
         if not line:
             raise ConnectionError("PhotoCraft closed the control connection")

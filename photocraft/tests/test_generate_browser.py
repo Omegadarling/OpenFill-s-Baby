@@ -77,6 +77,51 @@ class GenerateBrowserTests(unittest.TestCase):
 
         self.assertIn("const AWAY=" + json.dumps(AWAY) + ";", self.script)
 
+    def test_joey_toggles_every_control_and_keeps_the_active_draft(self):
+        self.assertIn('aria-controls="workspace"', self.html)
+        self.assertIn('aria-keyshortcuts="Control+Alt+O"', self.html)
+        self.assertLess(self.html.index('id="toggle-interface"'), self.html.index('id="workspace"'))
+        self.assertLess(self.html.index('id="workspace"'), self.html.index('id="panel-sections"'))
+        self.run_node(
+            'let keyDown; document.addEventListener=(type, fn)=>{if(type==="keydown")keyDown=fn};\n'
+            + self.part("const interfaceToggle =", 'window.addEventListener("hashchange"')
+            + r"""
+let modal=false, cancelled=0;
+document.querySelector=()=>modal;
+function endSelectionDrag(){cancelled++}
+window.scrollTo=(_x,y)=>{window.scrollY=y};
+window.scrollY=187;
+const draft=$("prompt");
+draft.value="Use both references.";
+draft.isConnected=true;
+draft.focus=()=>{document.activeElement=draft};
+interfaceToggle.focus=()=>{document.activeElement=interfaceToggle;window.scrollY=0};
+workspace.contains=el=>el===draft;
+draft.focus();
+function press(overrides={}) {
+  let prevented=false;
+  keyDown({code:"KeyO",ctrlKey:true,altKey:true,getModifierState:()=>false,
+           preventDefault(){prevented=true},...overrides});
+  return prevented;
+}
+for(const extra of [{isComposing:true},{defaultPrevented:true},{ctrlKey:false},{altKey:false},
+                    {metaKey:true},{shiftKey:true},{code:"KeyP"},{getModifierState:()=>true}]) {
+  assert(!press(extra));assert(!workspace.hidden);
+}
+modal=true;assert(!press());modal=false;
+assert(press());assert(workspace.hidden);assert.strictEqual(cancelled,1);
+assert.strictEqual(document.activeElement,interfaceToggle);
+assert.strictEqual(interfaceToggle.attrs["aria-expanded"],"false");
+assert(press({repeat:true}));assert(workspace.hidden);
+interfaceToggle.onclick();
+assert(!workspace.hidden);assert.strictEqual(interfaceToggle.attrs["aria-expanded"],"true");
+assert.strictEqual(document.activeElement,draft);
+assert.strictEqual(draft.value,"Use both references.");assert.strictEqual(window.scrollY,187);
+interfaceToggle.onclick();assert(workspace.hidden);
+assert(press());assert(!workspace.hidden);
+"""
+        )
+
     def test_generate_is_the_first_mode_and_the_page_still_opens_on_edit(self):
         modes = re.findall(r'data-mode="([^"]+)"', self.html.split("<script>")[0])
         self.assertEqual(modes, ["generate", "select", "fill", "remove"])
@@ -106,6 +151,10 @@ const lit={};
 const segPick=(box,btn)=>{lit[box.id]=btn&&btn.selector};
 $("modes").querySelector=s=>({selector:s});$("edit-tools").querySelector=s=>({selector:s});
 function tick(){return Promise.resolve()} function loadModels(){} function tipSelects(){} function fillSelect(){}
+function drawReferences(){} function loadReferences(){}
+function updateSize(){}
+const target="image", sel=null;
+""" + self.part("function needsSize()", "function sizeInputs()") + r"""
 function context(){} function presets(){} function selectPreview(){}
 """
             + self.part("function setMode(m)", "const sections = new Map")
@@ -115,8 +164,8 @@ function shown(){
   for(const id of ["edit-tools","select-box","remove-scene-row","remove-text","remove-cast-row","expand-box","advanced","target-row"])
     assert.equal($(id).hidden,true,id);
   assert.equal($("prompt").hidden,false); assert.equal($("model-options").hidden,false);
-  for(const id of ["references","generation"])   // nothing of the document, no edit settings: as the native panel
-    assert.equal(document.querySelector(`[data-panel="${id}"]`).hidden,true,id);
+  assert.equal(document.querySelector('[data-panel="references"]').hidden,false);
+  assert.equal(document.querySelector('[data-panel="generation"]').hidden,true);
   assert.equal($("prompt").placeholder,PH.generate); assert.equal($("go").textContent,"Generate");
   assert.equal($("model").attrs["aria-label"],"Model");
 }
@@ -136,31 +185,130 @@ setMode("txt2img"); remoteFibo=false; setMode("txt2img"); assert.equal($("create
         )
         self.run_node(code)
 
-    def test_go_needs_a_description_and_posts_the_generate_job(self):
-        code = (
+    def creation_script(self):
+        return (
             r"""
-let mode="generate", busy=false, sel=null, variations=2, size=[1216,832], backendSource="src-1", remoteFibo=false, lastSeq=0;
-const TEXTURE_REMOVAL="photocraft-texture";
-const said=[], posted=[];
+let mode="generate", busy=false, sel=null, doc=null, variations=2, target="image";
+let backendSource="src-1", remoteFibo=false, lastSeq=0;
+const said=[], posted=[], sizes=[];
 const say=(t,k)=>{if(t)said.push([t,k])};
-const post=(path,body)=>{posted.push([path,body]);return Promise.resolve({})};
+let lookup=async()=>({width:1440,height:720,step:16,megapixels:1.0368,minMP:1.05,maxMP:4.19,model:"Klein"});
+const post=(path,body)=>{
+  if(path==="/api/generate/size"){sizes.push(body);return lookup(body)}
+  posted.push([path,body]);return Promise.resolve({});
+};
 function submitSelection(){throw new Error("not in Generate")}
+let models=[{id:"flux3-klein",generateReferenceLimit:1,installed:true,runnable:true,capabilities:["txt2img"]}];
+const openSection=name=>assert.equal(name,"references");
+function segPick(){}
 """
+            + self.part("function usable()", "function removalChoices")
+            + self.part("const referenceLists =", "function referenceNote")
+            + self.part('$("vars").onclick', 'const H3_IMAGE_ID =')
+            + self.part("function sizeRow()", "const sections = new Map")
             + self.part("const generationDirty", '$("cancel").onclick')
             + r"""
+referenceLists.fill.rows=[{id:"edit"}];
+referenceLists.generate.ready=true;
 $("model").value="flux3-klein";
-$("prompt").value="   ";
-$("go").onclick();
-assert.deepEqual(said,[["Describe the picture first.","bad"]]); assert.deepEqual(posted,[]);
 $("prompt").value=" a red fox in snow ";
-$("go").onclick();
-const body={prompt:"a red fox in snow",negative:"",width:1216,height:832,variations:2,seed:-1,model:"flux3-klein",engineSource:"src-1"};  // no edit settings
-assert.deepStrictEqual(posted,[["/api/generate",body]]);
-sel=[1,2,30,40]; posted.length=0; $("go").onclick();          // a selection changes nothing in the body
-assert.deepStrictEqual(posted,[["/api/generate",body]]);
+$("size-ratio").value="2:1";
+$("size-mp").value="1";
 """
         )
-        self.run_node(code)
+
+    def test_go_needs_a_description_and_posts_the_generate_job(self):
+        self.run_node(self.creation_script() + r"""
+(async()=>{
+$("prompt").value="   ";
+await $("go").onclick();
+assert.deepEqual(said,[["Describe the picture first.","bad"]]); assert.deepEqual(posted,[]); assert.deepEqual(sizes,[]);
+$("prompt").value=" a red fox in snow ";
+$("vars").onclick({target:{closest:()=>({textContent:"5"})}});
+await $("go").onclick();
+const body={prompt:"a red fox in snow",negative:"",width:1440,height:720,ratio:"2:1",megapixels:"1",
+            variations:5,seed:-1,model:"flux3-klein",engineSource:"src-1"};
+assert.deepStrictEqual(posted,[["/api/generate",body]]);
+assert.deepStrictEqual(sizes,[{kind:"generate",model:body.model,prompt:"",ratio:"2:1",megapixels:"1",
+                              engineSource:"src-1",referenceCount:0}]);
+assert.equal($("size-px").textContent,"1440 × 720 px · 1.04 MP");
+assert.equal($("size-guide").textContent,"Klein · 1.05–4.19 MP · Multiples of 16 px");
+sizeRow(); sizeRow(); $("prompt").oninput(); assert.equal(sizes.length,1);
+sel=[1,2,30,40]; posted.length=0; await $("go").onclick();
+assert.deepStrictEqual(posted,[["/api/generate",body]]); assert.equal(sizes.length,1);
+referenceLists.generate.rows=[{id:"gen"}]; posted.length=0; await $("go").onclick();
+assert.deepStrictEqual(posted,[["/api/generate",{...body,useReferences:true}]]);
+assert.equal(sizes[1].referenceCount,1);
+referenceLists.generate.rows.push({id:"too-many"}); posted.length=0; await $("go").onclick();
+assert.deepStrictEqual(posted,[]);
+models[0].generateReferenceLimit=0; await $("go").onclick(); assert.deepStrictEqual(posted,[]);
+referenceLists.generate.rows=[]; referenceLists.generate.pending=true; await $("go").onclick();
+assert.deepStrictEqual(posted,[]);
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+    def test_standard_aspects_and_mp_are_editable(self):
+        form = self.html.split('id="size-fields"', 1)[1].split('id="target-row"', 1)[0]
+        self.assertIn('for="size-mp"', form)
+        self.assertRegex(form, r'id="size-mp"[^>]*inputmode="decimal"[^>]*value="1"')
+        self.assertIn('id="size-ratio"', form)
+        wide = ["5:4", "4:3", "3:2", "16:10", "16:9", "2:1", "21:9", "2.39:1", "3:1", "4:1"]
+        options = re.findall(r'<option(?: value="([^"]+)")?>([^<]+)</option>', form)
+        self.assertEqual([k or v for k, v in options], ["1:1"] + wide + [":".join(r.split(":")[::-1]) for r in wide])
+
+    def test_preview_tracks_automatic_and_ignores_old_jobs_or_invalid_sizes(self):
+        self.run_node(self.creation_script() + r"""
+(async()=>{
+const pending=[];
+lookup=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
+$("model").value="openfill-auto-generate";
+for(const value of ["", "-1", "0", ".", "1.2.3", "NaN", "Infinity"]){
+  $("size-mp").value=value; $("size-mp").oninput(); await $("go").onclick();
+  assert.equal($("size-mp").attrs["aria-invalid"],"true");
+}
+assert.deepEqual(posted,[]); assert.deepEqual(sizes,[]);
+$("size-mp").value="1,5"; $("size-mp").oninput();
+sizeRow(); sizeRow();
+const first=$("go").onclick();
+assert.equal(sizes[0].megapixels,"1.5"); assert.equal(sizes[0].prompt,"a red fox in snow");
+$("prompt").value="  tall poster "; $("prompt").oninput();
+$("size-ratio").value="9:16"; $("size-ratio").onchange();
+backendSource="src-2";
+const next=$("go").onclick(); await $("go").onclick();
+assert.equal(pending.length,2); assert.equal(sizes[1].engineSource,"src-2");
+assert.equal(sizes[1].ratio,"9:16"); assert.equal(sizes[1].prompt,"tall poster");
+pending[1].resolve({width:928,height:1632,step:32,model:"Poster",megapixels:1.514,minMP:1.05,maxMP:4.19});
+await next;
+pending[0].resolve({width:1440,height:720}); await first;
+assert.equal(posted.length,1);
+assert.equal(posted[0][1].width,928); assert.equal(posted[0][1].height,1632);
+assert.equal($("size-px").textContent,"928 × 1632 px · 1.51 MP");
+$("size-mp").value="2"; const failed=$("go").onclick(); pending[2].reject(new Error("Model unavailable"));
+await failed; assert.equal($("size-px").textContent,"Model unavailable"); assert.equal(posted.length,1);
+const retry=$("go").onclick();
+pending[3].resolve({width:1536,height:2720,step:32,model:"H3",megapixels:4.18,minMP:4.19,maxMP:4.19});
+await retry; assert.equal(posted.length,2);
+assert.equal($("size-guide").textContent,"H3 · 4.19 MP · Multiples of 32 px");
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
+
+    def test_layer_bounds_override_size_and_legacy_create_uses_the_preview(self):
+        self.run_node(self.creation_script() + r"""
+(async()=>{
+doc={width:22,height:40}; sel=[0,0,11,25];
+$("size-mp").value=""; sizeRow(); await $("go").onclick();
+assert.equal($("size-fields").hidden,true);
+assert.equal(posted[0][1].width,0);
+assert(!("ratio" in posted[0][1])); assert(!("megapixels" in posted[0][1]));
+mode="txt2img"; target="layer"; sizeRow(); await $("go").onclick();
+assert.equal($("size-fields").hidden,true); assert.equal($("target-row").hidden,false);
+assert.equal(posted[1][1].height,0); assert.deepEqual(sizes,[]);
+target="image"; $("size-mp").value="1"; sizeRow(); await $("go").onclick();
+assert.equal($("size-fields").hidden,false); assert.equal(sizes[0].kind,"txt2img");
+assert.equal(posted[2][0],"/api/txt2img"); assert.equal(posted[2][1].width,1440);
+assert.equal(posted[2][1].height,720); assert.equal(posted[2][1].target,"image");
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")
 
     def test_generate_lists_only_text_to_image_models_and_keeps_its_own_pick(self):
         code = (
@@ -178,6 +326,7 @@ let models=[
   {id:"hidden",name:"Hidden",capabilities:["txt2img"],visible:false,...ready}];
 function removalChoices(){return []} function showRemovalGuide(){} function autoWaiting(){return false}
 function drawReferences(){} function selectButtons(){}
+function referenceLimit(){return 0} function referenceBlocked(){return false}
 """
             + self.part("function usable()", "function removalChoices")
             + self.part("function fillSelect()", "function setupCard")
@@ -203,6 +352,94 @@ assert.equal($("model").children[0].textContent,"No models installed"); // insta
 models=models.filter(r=>r.id!=="kf"&&r.id!=="kn");
 mode="fill"; models.push({id:"klein",name:"Klein",capabilities:["fill","txt2img"],...ready}); fillSelect();
 assert.equal(offered()[0],AUTO_EDIT);                       // Edit keeps its Automatic
+models[models.length-1].visibleModes=["generate"];
+fillSelect(); assert.ok(!offered().includes("klein"));
+mode="generate"; fillSelect(); assert.ok(offered().includes("klein"));
+mode="txt2img"; fillSelect(); assert.ok(offered().includes("klein"));
+mode="remove"; assert.ok(!usable().some(row=>row.id==="klein"));
+mode="expand"; assert.ok(!usable().some(row=>row.id==="klein"));
+"""
+        )
+        self.run_node(code)
+
+    def test_reference_requests_are_isolated_between_modes_and_ignore_stale_polls(self):
+        code = (
+            r"""
+let mode="generate", busy=false;
+const models=[
+  {id:"no-refs",generateReferenceLimit:0},
+  ...[["studio",3,["generate"]],["hidden",8,["edit"]],["studio-magic",9,null]].map(
+    ([id,limit,visibleModes])=>({id,visibleModes,installed:true,runnable:true,capabilities:["txt2img"],
+      generateReferenceLimit:limit,generateReferenceSyntax:"Photo N",max_references:2,reference_syntax:"Target N"}))];
+function updateSize(){}
+const TIPS={controls:{}}, posts=[], pending=[], results=[];
+El.prototype.append=El.prototype.appendChild;
+El.prototype.replaceChildren=function(...children){this.children=children};
+class File {constructor(name){this.name=name}}
+class FileReader {readAsDataURL(file){this.result="data:image/png;base64,"+file.name;this.onload()}}
+const get=path=>new Promise(resolve=>pending.push({path,resolve}));
+const post=(path,body)=>{posts.push([path,body]);return results.shift()};
+"""
+            + self.part("function usable()", "function removalChoices")
+            + self.part("const referenceLists =", "const referenceDropzone")
+            + r"""
+(async()=>{
+  $("model").value="openfill-auto-generate";
+  assert.equal(referenceLimit(),3);
+  $("model").value="studio";
+  let gen=loadReferences();
+  assert.equal(pending[0].path,"/api/references?mode=generate");
+  mode="fill"; const edit=loadReferences();
+  assert.equal(pending[1].path,"/api/references");
+  pending[1].resolve([{id:"e",name:"edit.png"}]); await edit;
+  pending[0].resolve([]); await gen;
+  const text=()=>$("reference-list").children[0].children[0].textContent;
+  assert.equal(text(),"Target 2  edit.png");
+  mode="generate";
+  const stale=loadReferences();
+  const one={name:"a.png",id:"1"}, two={name:"b.png",id:"2"};
+  results.push([one],[one,two]);
+  const adding=addReferenceFiles([new File("a.png"),new File("b.png")]);
+  assert.equal(referenceBlocked(),true);
+  mode="fill"; drawReferences(); await adding;
+  assert.deepStrictEqual(posts.map(x=>x[1].mode),["generate","generate"]);
+  assert.equal(text(),"Target 2  edit.png");
+  mode="generate"; pending[2].resolve([]); await stale; drawReferences();
+  assert.equal(text(),"Photo 1  a.png");
+  assert.equal($("clear-references").hidden,false);
+  $("model").value="no-refs"; drawReferences();
+  assert.equal($("go").disabled,true); assert.ok($("reference-note").textContent);
+  results.push([two,one],[]);
+  moveReference(0,1); await Promise.resolve();
+  assert.deepStrictEqual(posts.at(-1),["/api/references/order",{ids:["2","1"],mode:"generate"}]);
+  await $("clear-references").onclick();
+  assert.deepStrictEqual(posts.at(-1),["/api/references/clear",{mode:"generate"}]);
+  assert.equal($("go").disabled,false);
+  assert.equal(referenceLists.fill.rows[0].id,"e");
+})().catch(error=>{console.error(error);process.exit(1)});
+"""
+        )
+        self.run_node(code)
+
+    def test_visibility_controls_and_updates_only_offer_supported_modes(self):
+        code = (
+            self.part("const esc=", "const short=")
+            + self.part("const modeNames =", '$("installed").onchange')
+            + r"""
+const row={id:"fox",name:"Fox <model>",supportedModes:["generate","edit"],visible:true};
+assert.ok(visibilityControls(row).includes("Fox &lt;model&gt;"));
+assert.deepStrictEqual(visibilityChange(row,"scope"),{id:"fox",modes:["generate","edit"]});
+assert.deepStrictEqual(visibilityChange(row,"global",false),{id:"fox",visible:false});
+row.visible=false;
+assert.deepStrictEqual(visibilityChange(row,"scope"),{id:"fox",modes:[]});
+row.visibleModes=["generate"];
+const html=visibilityControls(row);
+assert.ok(html.includes('value="generate"')&&html.includes('value="edit"')&&!html.includes('value="remove"'));
+assert.deepStrictEqual(visibilityChange(row,"edit",true),{id:"fox",modes:["generate","edit"]});
+assert.deepStrictEqual(visibilityChange(row,"generate",false),{id:"fox",modes:[]});
+assert.deepStrictEqual(visibilityChange(row,"scope"),{id:"fox",visible:true});
+row.visibleModes=[];
+assert.deepStrictEqual(visibilityChange(row,"scope"),{id:"fox",visible:false});
 """
         )
         self.run_node(code)
@@ -334,6 +571,8 @@ context();
 assert.equal($("ctx-icon").innerHTML,""); assert.equal($("ctx-icon").hidden,true);
 assert.equal($("ctx-text").textContent,"cat.png · new layer in the selection (300 × 200 px)");
 for(const m of ["select","fill","remove","txt2img","expand"]){mode=m;context();assert.equal($("ctx-icon").hidden,true,m);assert.equal($("ctx-icon").innerHTML,"",m)}
+mode="select"; pc.selectionPercent="1.6%"; context();
+assert.equal($("ctx-text").textContent,"cat.png · selection 300 × 200 px · 1.6% selected");
 note={text:"Something failed.",kind:"bad",base:baseContext()[0]}; context();
 assert.equal($("ctx-icon").hidden,false); assert.ok($("ctx-icon").innerHTML.startsWith("<svg"));
 assert.equal($("ctx-text").textContent,"Something failed.");

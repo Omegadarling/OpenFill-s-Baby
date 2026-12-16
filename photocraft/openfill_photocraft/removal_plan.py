@@ -114,10 +114,23 @@ def greyed(method: str) -> bool:
     return method in FAMILIES["ideogram"]
 
 
-def steps(share: float, available) -> list[tuple[str, int]]:
+def _paired(share, found):
+    """A second tiny RORem pass often repeats the first blemish. Try a different
+    repair first and keep the other seed in reserve if LaMa cannot fill it."""
+    if share < 0.01 and found and found[0][0] in FAMILIES["rorem"] and found[0][1] == 2:
+        lama = next((method for method, _ in found if method in FAMILIES["lama"]), None)
+        if lama:
+            first = (found[0][0], 1)
+            return [first, (lama, 1), *(step for step in found[1:] if step[0] != lama)]
+    return found
+
+
+def steps(share: float, available, variations: int = 1) -> list[tuple[str, int]]:
     """Installed methods to try in order for a selection covering ``share`` (0..1) of the picture, each with the
     number of its variations that count as results: the table's, with the extra methods after the table's first."""
     found = _table_steps(share, available)
+    if variations <= RESULTS:
+        found = _paired(share, found)
     added = [(method, 1) for method in extras(share, available) if all(method != seen for seen, _count in found)]
     return [*found[:1], *added, *found[1:]]
 
@@ -166,7 +179,7 @@ def made(share: float, available) -> tuple[list[str], int]:
     how many repairs they make: at most ``RESULTS``, with Local's on plain surroundings on top. The later methods in
     ``rated`` stand in only for one that fails or leaves the object."""
     methods, count = [], 0
-    for method, variations in _table_steps(share, available):  # an extra method's repair comes on top
+    for method, variations in _paired(share, _table_steps(share, available)):
         if count >= RESULTS:
             break
         if method != TEXTURE_REMOVAL:

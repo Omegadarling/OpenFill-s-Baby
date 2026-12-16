@@ -29,10 +29,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from weakref import WeakSet
 
 from PIL import Image, ImageChops, ImageFilter
 
-from openfill import png
+from openfill import job_inputs, png
 from openfill.backend import GenerationCancelled
 from openfill.geometry import Rect, flatten_over_mean, plan_native_removal
 
@@ -49,6 +50,7 @@ from .local_removal import (
 from .removal_blend import blend_reconstruction, match_h3_lighting
 from .removal_structure import structured_background
 from .removal_variations import distinct_repairs, render_views
+from .selection_advice import remember_area
 
 # How often a mask is tried before a job's result fails (see ``_add_mask``).
 MASK_ATTEMPTS = 4
@@ -76,6 +78,10 @@ class PCLayer:
     mask: bytes | None = None
     selection: bytes | None = None  # the job's selection (canvas-sized), for a "selection" mask built later
     label: str = ""  # the method that made it, shown with its thumbnail (removals)
+
+    # A layer retained by a caller can outlive the batch. Never reference its
+    # original PCImage here, which would also keep the other variations alive.
+    _target: PCImage | None = field(default=None, init=False, repr=False)
 
     def get_name(self) -> str:
         return self.name
@@ -158,8 +164,9 @@ class PhotoCraftBridge:
         self.profile = Path(profile)
         self.notify = notify or (lambda _text: None)
         self.on_region: Callable[[tuple[int, int, int, int]], None] | None = None
+        self.before_open: Callable[[], None] | None = None
         self._names = itertools.count(1)
-        self._known_images: list[PCImage] = []
+        self._known_images: WeakSet[PCImage] = WeakSet()
         self.exchange.mkdir(parents=True, exist_ok=True)
 
     # session ------------------------------------------------------------------
@@ -310,7 +317,8 @@ class PhotoCraftBridge:
         if image._snapshot and image._snapshot[0] == revision:
             return image._snapshot[1], image._snapshot[2]
         self.activate(image)
-        has_selection = bool(self.client.run("document.inspect").get("hasSelection"))
+        doc = self.client.run("document.inspect")
+        has_selection = bool(doc.get("hasSelection"))
         original_layers = self._flat_layers(image) if image.excluded_layers else []
         self.client.run("image.duplicate", name="OpenFill export", mergedOnly=not image.excluded_layers)
         duplicate = int(self.session().get("active"))
@@ -347,6 +355,7 @@ class PhotoCraftBridge:
         profile = visible.info.get("icc_profile") or b""
         image.rgb_profile = profile if profile[16:20] == b"RGB " and profile[36:40] == b"acsp" else None
         selection = self._read(mask_rel).convert("L") if mask_rel is not None else None
+        remember_area(self, image.index, doc, selection)
         image._snapshot = (revision, visible, selection)
         return visible, selection
 
@@ -372,7 +381,8 @@ class PhotoCraftBridge:
         self.commit(image)
         self.activate(image)
         image.selection = None
-        if not self.client.run("document.inspect").get("hasSelection"):
+        doc = self.client.run("document.inspect")
+        if not doc.get("hasSelection"):
             return False
         # The merged copy only hosts the selection's channel (the same size as the canvas); it is never saved.
         self.client.run("image.duplicate", name="OpenFill export", mergedOnly=True)
@@ -382,7 +392,9 @@ class PhotoCraftBridge:
         finally:
             self._close_scratch(scratch)
             self.activate(image)
-        image.selection = self._read(mask_rel).convert("L").tobytes()
+        mask = self._read(mask_rel).convert("L")
+        remember_area(self, image.index, doc, mask)
+        image.selection = mask.tobytes()
         return True
 
     def export_region(self, image: PCImage, rect: Rect, transparent_outside: bool = False) -> tuple[bytes, bytes]:
@@ -393,7 +405,7 @@ class PhotoCraftBridge:
             self.on_region((rect.x - image.shift[0], rect.y - image.shift[1], rect.width, rect.height))
         crop = full.crop((rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
         flat = flatten_over_mean(crop.tobytes())
-        return png.encode(rect.width, rect.height, flat, 4), flat
+        return job_inputs.encode(rect, flat, 4), flat
 
     def export_region_png(self, image: PCImage, rect: Rect, transparent_outside: bool = False) -> bytes:
         return self.export_region(image, rect, transparent_outside)[0]
@@ -408,7 +420,7 @@ class PhotoCraftBridge:
         image.selection = selection.tobytes()
         crop = selection.crop((rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
         raw = crop.tobytes()
-        return png.encode(rect.width, rect.height, raw, 1), raw
+        return job_inputs.encode(rect, raw, 1), raw
 
     def export_selection_mask_png(self, image: PCImage, rect: Rect) -> bytes:
         return self.export_selection_mask(image, rect)[0]
@@ -601,6 +613,9 @@ class PhotoCraftBridge:
         """Generated PNGs as layers at ``origin`` with a mask (see ``gimp_io.insert_results``).
         Several variations go into a group; only the first is visible. They reach the document
         at the end of the job (``commit``)."""
+        transfer = getattr(self, "on_transfer", None)
+        if transfer:
+            transfer("Preparing layers for PhotoCraft…")
         self.commit(image)  # an earlier round's results come first
         layers: list[PCLayer] = []
         for index, data in enumerate(images):
@@ -804,6 +819,7 @@ class PhotoCraftBridge:
                 layer.id, layer.group = int(row["id"]), copied
         else:
             layers[0].id = copied
+        self._remember_target(image, layers)
         visible = next((layer for layer in layers if layer.visible), None)
         if visible is not None:
             self.client.run("layer.select", layer=visible.id)
@@ -815,16 +831,24 @@ class PhotoCraftBridge:
                 return int(row["id"]) if row.get("id") is not None else None
         return None
 
+    def _remember_target(self, image: PCImage, layers: list[PCLayer]) -> None:
+        """Keep just the document address and colour space, with no layers or canvas."""
+        if layers:
+            target = PCImage(self, image.name, image.index, shift=image.shift, rgb_profile=image.rgb_profile)
+            for layer in layers:
+                layer._target = target
+
     def _image_of(self, layer: PCLayer) -> PCImage:
         for image in self._known_images:
             if layer in image.layers:
                 return image
+        if layer._target is not None and layer._target.bridge is self:
+            return layer._target
         raise BridgeError("layer of an unknown document")
 
     def track(self, image: PCImage) -> PCImage:
         """Remember ``image`` so its layers can be found again (``set_layer_rgba``)."""
-        if image not in self._known_images:
-            self._known_images.append(image)
+        self._known_images.add(image)
         return image
 
     def _flat_layers(self, image: PCImage) -> list[dict]:
@@ -963,6 +987,9 @@ class PhotoCraftBridge:
     ) -> PCImage:
         """A new document from the first image; further variations become hidden layers. With ``size`` the
         document is that size whatever size the model drew at (Generate's picked size)."""
+        transfer = getattr(self, "on_transfer", None)
+        if transfer:
+            transfer("Preparing images for PhotoCraft…")
         if size is not None:
             images = [self._sized_png(data, size) for data in images]
         with Image.open(_io.BytesIO(images[0])) as im:
@@ -974,15 +1001,24 @@ class PhotoCraftBridge:
             rel = f"{stem} {next(self._names)}.png"
         first.save(self.exchange / rel, compress_level=1)
         try:
+            # The new document itself is the commit. A cancel during resizing
+            # must still prevent the open and clean up its temporary PNG.
+            if self.before_open is not None:
+                self.before_open()
+            if transfer:
+                transfer("Opening in PhotoCraft…", 1, len(images))
             opened = self.client.call("app.open", path=self._open_path(rel)) or {}
         finally:
             self._forget(rel)
         index = int(self.session().get("active"))
         image = self.track(PCImage(self, str(opened.get("name") or rel), index))
         base = (self.client.run("document.inspect") or {}).get("activeLayer")
+        layer_ids = [base]
         if base is not None:
             self.client.run("layer.setProps", layer=base, name=base_name if len(images) == 1 else f"{base_name} (1)")
         for number, data in enumerate(images[1:], start=2):
+            if transfer:
+                transfer("Adding layers to PhotoCraft…", number, len(images))
             with Image.open(_io.BytesIO(data)) as im:
                 rgba = im.convert("RGBA")
             extra = PCLayer(
@@ -991,12 +1027,17 @@ class PhotoCraftBridge:
             scratch, _ids, top = self._build(image, [extra], "")
             try:
                 self.activate(image)
-                self._copy_in(image, scratch, top)
+                layer_ids.append(self._copy_in(image, scratch, top))
             finally:
                 self._close(scratch)
                 self.activate(image)
+        if transfer:
+            transfer("Finishing in PhotoCraft…")
         if base is not None:
             self.client.run("layer.select", layer=base)
+        on_image = getattr(self, "on_canvas_image", None)
+        if on_image:
+            on_image(images, image, tuple(layer_ids))
         return image
 
     @staticmethod
@@ -1022,11 +1063,16 @@ class PhotoCraftBridge:
             image.widened = None
 
     def discard(self, image: PCImage) -> None:
-        """A failed or cancelled job: forget results that never reached the document."""
+        """Release staging after any job, including a successful one."""
         image.pending, image.pending_group = [], ""
+        # Automatic holds earlier candidates outside pending while the next runs.
+        # Keep committed rounds for layer callbacks, even if a later round failed.
+        image.layers = [layer for layer in image.layers if layer.id is not None]
+        self._remember_target(image, image.layers)
         image.selection = None
         image._snapshot = None
         image.widened = None
+        image.painted = None
 
 
 def default_profile() -> Path:

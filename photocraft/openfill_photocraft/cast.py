@@ -408,8 +408,23 @@ def accepted(found: dict[str, list[dict]]) -> list[tuple[str, dict]]:
     return kept
 
 
+def _faint_reflection(found: dict[str, list[dict]]) -> list[tuple[str, dict]]:
+    """A bright reflection can take on the water's colour. Require both questions to locate it."""
+    if any(len(found.get(kind, ())) != 1 for kind in KINDS):
+        return []
+    pair = [found[kind][0] for kind in KINDS]
+    for item in pair:
+        if not (item["under"] and item["touch"] >= TOUCH and item["darker"] <= -16.0
+                and item["unlike"] <= 0.8 and max(item["left"], item["right"]) < BOTH_SIDES
+                and item["area"] <= 1.0 and item["frame"] <= FRAME):
+            return []
+    if _same_place(pair[0]["solid"], pair[1]["solid"]) < AGREE:
+        return []
+    return [("reflection", item) for item in pair]
+
+
 def find(image: Image.Image, selection: Image.Image, ask, segment, cancelled=lambda: False,
-         answers: list | None = None) -> Cast:
+         answers: list | None = None, *, automatic: bool = False) -> Cast:
     """The selected object's shadow and reflection in ``image`` (RGB) for ``selection`` (L), both canvas-sized.
 
     ``ask(picture, question)`` returns the selection model's answer in words, ``segment(picture,
@@ -477,6 +492,13 @@ def find(image: Image.Image, selection: Image.Image, ask, segment, cancelled=lam
             if note["measure"] is not None:
                 found.setdefault(kind, []).append({**note["measure"], "matte": judged, "note": note})
     kept = accepted(found)
+    faint = automatic and not kept and not alike
+    if faint:
+        kept = _faint_reflection(found)
+        if not kept:
+            from .cast_continuation import glint
+
+            kept = glint(small, low, found)
     if not kept:
         return Cast(name=name)
     mask = Image.new("L", frame.size)
@@ -484,9 +506,18 @@ def find(image: Image.Image, selection: Image.Image, ask, segment, cancelled=lam
         item["note"]["kept"] = True
         # Only the part the rules judged: grown and blurred, so the rim is soft, and whole in the middle.
         solid = _solid(item["matte"], SURE)
-        reach = max(2, round(math.sqrt(_count(solid)) * PENUMBRA))
+        # Keep the extra margin tight on water to avoid erasing detail along the shore.
+        reach = max(2, round(math.sqrt(_count(solid)) * (0.02 if faint else PENUMBRA)))
         mask = ImageChops.lighter(mask, _dilate(solid, reach).filter(ImageFilter.GaussianBlur(max(1.0, reach / 2))))
         mask = ImageChops.lighter(mask, solid)
+    if automatic and not alike and not faint and len(found.get("shadow", ())) == 1:
+        from .cast_continuation import continuation
+
+        for kind, item in kept:
+            if kind == "shadow":
+                more = continuation(small, low, item)
+                if more is not None:
+                    mask = ImageChops.lighter(mask, more.resize(mask.size, Image.Resampling.BILINEAR))
     if mask.size != image.size:
         mask = mask.resize(image.size, Image.Resampling.BILINEAR)
     kinds = [kind for kind in KINDS if any(kind == found_kind for found_kind, _item in kept)]

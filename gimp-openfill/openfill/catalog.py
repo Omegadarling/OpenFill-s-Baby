@@ -208,6 +208,7 @@ class ModelEntry:
     downloads: int = 0  # live entries: recent downloads per month (see hub.py)
     updated: str = ""  # live entries: ISO date of the last upload
     repo: str = ""  # live entries: Hugging Face repository or Civitai model name
+    reference_multi_latent: bool = True  # optional for Ideogram on remote servers
 
     @property
     def verified(self) -> bool:
@@ -857,6 +858,7 @@ def model_spec_for(entry: ModelEntry, catalog: Iterable[ModelEntry] = (), models
     spec.inpaint_model = names.get("inpaint_model", "")
     spec.lora = names.get("lora", "")
     spec.lora2 = names.get("lora2", "")
+    spec.reference_multi_latent = entry.reference_multi_latent
     if entry.template == "flux_eraser":
         # The LoRA runs on the FLUX.1 Fill entry it requires: its UNet, text encoders and VAE.
         catalog = list(catalog)

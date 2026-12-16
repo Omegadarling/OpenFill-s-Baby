@@ -10,6 +10,7 @@ import socket
 import time
 import uuid
 from collections.abc import Callable
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -284,7 +285,27 @@ class ComfyClient:
     def view(self, filename: str, subfolder: str = "", folder_type: str = "output") -> bytes:
         """Download an output (or input/temp) image through /view."""
         query = urlencode({"filename": filename, "subfolder": subfolder, "type": folder_type})
-        return self._request("GET", f"/view?{query}", timeout=max(self.timeout, 120))
+        # Fetching a finished file is safe to repeat. A dropped LAN connection
+        # here should not force the artist to run the entire graph again.
+        timeout = max(self.timeout, 120)
+        start = time.monotonic()
+        try:
+            return self._request("GET", f"/view?{query}", timeout=timeout)
+        except (ComfyApiError, IncompleteRead) as error:
+            cause = error
+            if isinstance(error, ComfyApiError):
+                if error.status:
+                    raise
+                cause = error.__cause__
+                if isinstance(cause, URLError):
+                    cause = cause.reason
+            interrupted = isinstance(cause, (ConnectionResetError, ConnectionAbortedError, TimeoutError, IncompleteRead))
+            if not interrupted and getattr(cause, "winerror", None) != 10060:
+                raise
+            remaining = timeout - (time.monotonic() - start)
+            if remaining < 1:
+                raise
+        return self._request("GET", f"/view?{query}", timeout=min(remaining, max(10, self.timeout)))
 
     def free(self, unload_models: bool = True, free_memory: bool = True) -> None:
         """Ask the server to release models and VRAM."""

@@ -13,16 +13,29 @@ import re
 import socket
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from openfill.backend import BackendUnavailable, GenerationCancelled
 from openfill.comfy_api import ComfyApiError, ComfyClient, ComfyExecutionError
 from openfill.sources import get_source
 
 from .local_removal import grow_support
+from .pieces import pieces
+from .selection_cache import Answers, fingerprint, png
+from .selection_description import (
+    at_position,
+    bounded_subject,
+    counted_masks,
+    counted_position,
+    ordered_selection,
+    position,
+    request_subject,
+)
 
 DEFAULT_QUERY = "all distinct visible foreground objects"
 # A click that none of those objects is under. Measured 2026-11-25 on 77 objects, each clicked at its innermost
@@ -99,7 +112,7 @@ QUICK = 1.5
 # Seconds a tunnel opened for the question waits for the engine to answer before it is closed again
 # (comfy_connection.ensure_connection). ssh that cannot reach the computer gives up sooner, after its ConnectTimeout of 8 s.
 TUNNEL_WAIT = 15.0
-MODEL = re.compile(r"wevisone[_-]vl[_-]([24])b[_-](bf16|int8_convrot)\.safetensors", re.I)
+MODEL = re.compile(r"wevisone[_-]vl[_-]([24])b[_-](bf16|int8_convrot)\.safetensors", re.IGNORECASE)
 
 
 class NothingFound(ValueError):
@@ -163,7 +176,40 @@ def question_workflow(name, source, task, query):
     return graph
 
 
-def questions(client, name, cancel=lambda: False, seconds=60.0):
+def _preview_masks(client, outputs, size, cancel):
+    """Fetch only this prompt's temporary masks, in their original order.
+
+    Crowded scenes may have dozens of instances. Bound outstanding reads and
+    image decodes, and run all cancellation checks on the calling thread.
+    """
+    def check():
+        if cancel():
+            raise GenerationCancelled("Selection cancelled.")
+
+    def read(item):
+        data = client.view(item["filename"], item.get("subfolder", ""), "temp")
+        with Image.open(io.BytesIO(data)) as image:
+            if image.size != size:
+                raise ValueError("The selection mask does not match the image dimensions.")
+            return image.convert("L")
+
+    check()
+    if any(item.get("type") != "temp" for item in outputs):
+        raise ValueError("The selection engine returned an unexpected preview.")
+    masks = []
+    if len(outputs) < 3:
+        for item in outputs:
+            masks.append(read(item))
+            check()
+    else:
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="openfill-mask") as pool:
+            for start in range(0, len(outputs), 3):
+                masks.extend(pool.map(read, outputs[start:start + 3]))
+                check()
+    return masks
+
+
+def questions(client, name, cancel=lambda: False, seconds=60.0, *, answers=None):
     """``ask(picture, question)`` and ``segment(picture, description)`` on one server, for ``cast.find``.
 
     A picture is uploaded once however many questions are asked about it. ``seconds`` bounds all of
@@ -171,42 +217,43 @@ def questions(client, name, cancel=lambda: False, seconds=60.0):
     behind somebody else's render."""
     if "PreviewAny" not in client.object_info("PreviewAny"):
         raise ValueError("This ComfyUI cannot return the selection model's answers in words.")
-    uploaded: dict[str, str] = {}
+    uploaded = {}
     until = time.monotonic() + seconds
 
     def run(picture, task, query):
         if cancel():
             raise GenerationCancelled("Selection cancelled.")
-        stream = io.BytesIO()
-        picture.save(stream, "PNG", compress_level=1)
-        data = stream.getvalue()
-        digest = hashlib.sha256(data).hexdigest()
-        if digest not in uploaded:
-            uploaded[digest] = client.upload_image(f"{digest}.png", data, subfolder="openfill/selection")
+        pixels, data = fingerprint(picture)
+        if answers is not None:
+            key = (client.base_url, name, pixels, task, query)
+            saved = answers.get(key)
+            if saved is not None:
+                return saved
+        if pixels not in uploaded:
+            data = data or png(picture)
+            digest = hashlib.sha256(data).hexdigest()
+            uploaded[pixels] = client.upload_image(f"{digest}.png", data, subfolder="openfill/selection")
         for attempt in (1, 2):
-            prompt_id = client.queue_prompt(question_workflow(name, uploaded[digest], task, query))
+            if cancel():
+                raise GenerationCancelled("Selection cancelled.")
+            prompt_id = client.queue_prompt(question_workflow(name, uploaded[pixels], task, query))
             try:
-                history = client.wait_for(prompt_id, 1, until, poll_interval=0.25, cancel=cancel)
+                history = client.wait_for(prompt_id, 1, until, poll_interval=0.25, cancel=cancel, shared_queue=True)
                 break
             except BaseException as err:
                 if attempt == 1 and isinstance(err, ComfyExecutionError) and err.is_loader_exhausted:
                     client.clear_cache()  # the server can load pictures again; ask once more
                     continue
-                try:
+                with suppress(Exception):  # Report the original error even if the server has stopped.
                     client.cancel_prompt(prompt_id)  # ours alone, and only while it still waits
-                except Exception:  # noqa: BLE001 - the reason we stopped waiting is the one to report
-                    pass
                 raise
         outputs = history.get("outputs", {})
-        mattes = []
-        for item in outputs.get("5", {}).get("images", []):
-            if item.get("type") != "temp":
-                raise ValueError("The selection engine returned an unexpected preview.")
-            with Image.open(io.BytesIO(client.view(item["filename"], item.get("subfolder", ""), "temp"))) as image:
-                if image.size != picture.size:
-                    raise ValueError("The selection mask does not match the image dimensions.")
-                mattes.append(image.convert("L"))
-        return "".join(str(part) for part in outputs.get("6", {}).get("text", [])), mattes
+        mattes = _preview_masks(client, outputs.get("5", {}).get("images", []), picture.size, cancel)
+        text = "".join(str(part) for part in outputs.get("6", {}).get("text", []))
+        if answers is not None:
+            # Segment consumes only the mattes. Text alongside an empty result is no success.
+            answers.put(key, text if task == "freeform" else "", mattes)
+        return text, mattes
 
     def ask(picture, question):
         return run(picture, "freeform", question)[0]
@@ -247,29 +294,72 @@ def cut_off(matte, cut_edges):
     return any(cut and touched for cut, touched in zip(cut_edges, touches, strict=True))
 
 
+def _visible(mask, peak):
+    """Even a low-alpha window or wire can be intentional. Reject a faint fleck only
+    when its *entire* extent fits inside the click's small tolerance window."""
+    if peak < 8:
+        return False
+    reach = round(NEAR_CLICK * max(mask.size))
+    if peak >= FAINT or reach < 1:
+        return True
+    x1, y1, x2, y2 = mask.point([0] * 8 + [255] * 248).getbbox()
+    return max(x2 - x1, y2 - y1) > 2 * reach + 1
+
+
+def _stray_pixel(mask, xy, level, occupied):
+    """A remote matte can win on a stray dot under the click. Look for a disconnected
+    speck, allowing a one-pixel strand that continues in any direction. Keep tiny objects
+    in their own right, and fragments at an image edge, where continuity is unknown."""
+    reach = round(NEAR_CLICK * max(mask.size))
+    x, y = xy
+    radius = reach + 2
+    if reach < 1 or occupied < 16:
+        return False
+    # Clip, never pad. A speck that touches a real edge may continue outside it.
+    patch = mask.crop(
+        (max(0, x - radius), max(0, y - radius), min(mask.width, x + radius + 1), min(mask.height, y + radius + 1))
+    )
+    core = patch.point([0] * level + [255] * (256 - level))
+    left, top, right, bottom = core.getbbox()
+    return (
+        left > 0 and top > 0 and right < core.width and bottom < core.height and right - left <= 2 and bottom - top <= 2
+    )
+
+
 def choose_matte(masks, point):
     """Prefer the smallest object actually under the click; a description selects all matches. When no
     matte is exactly under the click, the nearest thin one within ``NEAR_CLICK`` is: a wire one pixel wide
     is hard to hit. A large object beside the click is not: the click was on something else."""
-    best, area, near = None, None, None
+    best, rank = None, None
     for mask in masks:
-        peak = mask.getextrema()[1]
-        if peak < 8:
-            continue
         if point is None:
-            best = mask if best is None else ImageChops.lighter(best, mask)
-        else:
-            xy = tuple(min(n - 1, int(p * n)) for p, n in zip(point, mask.size, strict=True))
-            occupied = sum(mask.histogram()[max(8, round(peak * 0.5)) :])
-            if mask.getpixel(xy) < max(8, round(peak * 0.25)):
-                away = _distance(mask, xy, max(8, round(peak * 0.25)))
-                if away is not None and (near is None or (away, occupied) < near[:2]):
-                    near = away, occupied, mask
+            if _visible(mask, mask.getextrema()[1]):
+                best = mask if best is None else ImageChops.lighter(best, mask)
+            continue
+        xy = tuple(min(n - 1, int(p * n)) for p, n in zip(point, mask.size, strict=True))
+        pixel = mask.getpixel(xy)
+        if pixel < 8:
+            # Most instances are nowhere near the click. A small window is enough
+            # to rule them out even before measuring the peak of the whole frame.
+            reach = 0 if rank is not None and rank[0] == 0 else round(NEAR_CLICK * max(mask.size))
+            x, y = xy
+            if not reach or mask.crop((x - reach, y - reach, x + reach + 1, y + reach + 1)).getextrema()[1] < 8:
                 continue
-            if area is None or occupied < area:
-                best, area = mask, occupied
-    if best is None and near is not None:
-        best = near[2]
+        peak = mask.getextrema()[1]
+        if not _visible(mask, peak):
+            continue
+        level = max(8, round(peak * 0.25))
+        away = 0
+        if pixel < level:
+            if rank is not None and rank[0] == 0:
+                continue
+            away = _distance(mask, xy, level)
+            if away is None or (rank is not None and away > rank[0]):
+                continue
+        # Count millions of pixels only in the candidates still in contention.
+        occupied = sum(mask.histogram()[max(8, round(peak * 0.5)) :])
+        if (rank is None or (away, occupied) < rank) and not _stray_pixel(mask, xy, level, occupied):
+            best, rank = mask, (away, occupied)
     if best is None:
         if point is not None:
             raise NothingFound("No object found at that point. Click inside it or describe what to select.")
@@ -302,20 +392,157 @@ def _thick(mask, xy, level, reach):
     ``THICK`` of its longer side wide (never narrower than the click's window) whose edge passes within ``reach``
     of ``xy``, so whose middle lies within ``reach`` + half the side of it. A wire, a leash or a cable narrower
     than that, soft edges included, holds no such square."""
-    side = max(2 * reach + 1, 2 * round(THICK * max(mask.size) / 2) + 1)   # odd, as MinFilter needs
-    half = side // 2
+    side = max(2 * reach + 1, 2 * round(THICK * max(mask.size) / 2) + 1)
     x, y = xy
-    near, span = reach + half, reach + side   # every pixel within ``near`` has its whole square inside the crop
-    left, top = max(0, x - span), max(0, y - span)
-    crop = mask.crop((left, top, min(mask.width, x + span + 1), min(mask.height, y + span + 1)))
-    # Black around it: MinFilter repeats the outermost pixels, which would make a strap along the picture's edge
-    # look as wide as the square.
-    padded = Image.new("L", (crop.width + 2 * half, crop.height + 2 * half))
-    padded.paste(crop.point(lambda alpha: 255 if alpha >= level else 0), (half, half))
-    solid = padded.filter(ImageFilter.MinFilter(side))
-    middle = (half + max(0, x - near - left), half + max(0, y - near - top),
-              half + min(crop.width, x + near + 1 - left), half + min(crop.height, y + near + 1 - top))
-    return solid.crop(middle).getbbox() is not None
+    span = reach + side - 1
+    tile = mask.crop(
+        (max(0, x - span), max(0, y - span), min(mask.width, x + span + 1), min(mask.height, y + span + 1))
+    )
+    if min(tile.size) < side:
+        return False
+    # Each step takes the minimum over a square ending at each pixel. Doubling
+    # its width takes two shifts instead of a new rank filter at every pixel.
+    width = 1
+    while width < side:
+        step = min(width, side - width)
+        tile = ImageChops.darker(tile, ImageChops.offset(tile, step, 0))
+        tile = ImageChops.darker(tile, ImageChops.offset(tile, 0, step))
+        width += step
+    # Only squares wholly on the picture count. Discard wrapped pixels.
+    return tile.crop((side - 1, side - 1, *tile.size)).getextrema()[1] >= level
+
+
+def _colour_distance(rgb, colour):
+    red, green, blue = ImageChops.difference(rgb, Image.new("RGB", rgb.size, colour)).split()
+    return ImageChops.lighter(red, ImageChops.lighter(green, blue))
+
+
+def _strap_gaps(rgb, selected, opening, holes, colour, difference, count):
+    """Find a thin, tapering second opening between a known hole and the outer edge.
+
+    Two overlapping handles can enclose a sliver of background that the model
+    filled completely. Look for its colour both in the larger opening and on
+    the outside. Leave straight seams, weak contrast and the silhouette alone.
+    """
+    # Allow light and shade along the gap, but keep the same relative RGB.
+    red, green, blue = ImageChops.subtract(rgb, Image.new("RGB", rgb.size, colour), offset=128).split()
+    high = ImageChops.lighter(red, ImageChops.lighter(green, blue))
+    low = ImageChops.darker(red, ImageChops.darker(green, blue))
+    chroma = ImageChops.subtract(high, low)
+    match = ImageChops.darker(chroma.point([255] * 21 + [0] * 235), difference.point([255] * 76 + [0] * 180))
+    # A narrow strip should be well inside the selected area with material
+    # on both sides. Never erode an antialiased edge or an existing cutout.
+    for gap in pieces(ImageChops.darker(match, selected), block=1, most=8):
+        area = gap.histogram()[255]
+        if area < 12:
+            break
+        if area > 0.06 * count:
+            continue
+        # Require agreement with the actual opening as well as its hue.
+        if sum(difference.histogram(gap)[:32]) < area / 4:
+            continue
+        strip = gap.crop(gap.getbbox())
+        if strip.width > strip.height:
+            strip = strip.transpose(Image.Transpose.TRANSPOSE)
+        length = strip.height
+        if not 10 <= length <= 96 or 2 * strip.width > length or 4 * area > length * length:
+            continue
+        n = length // 3
+        ends = [strip.crop((0, y, strip.width, y + n)).histogram()[255] for y in (0, length - n)]
+        if min(ends) * 1.2 > max(ends):
+            continue
+        rim = grow_support(gap, 3)
+        if ImageChops.subtract(rim, selected).getbbox():
+            continue
+        rim = ImageChops.subtract(rim, grow_support(gap, 1))
+        shade = tuple(ImageStat.Stat(rgb, gap).median)
+        distance = _colour_distance(rgb, shade)
+        if ImageStat.Stat(distance, rim).median[0] < 64:
+            continue
+        nearby = grow_support(gap, min(36, 2 * length))
+        if not ImageChops.darker(nearby, opening).getbbox():
+            continue
+        # Match the outside also, excluding mixed pixels along the silhouette.
+        exterior = ImageChops.invert(ImageChops.lighter(grow_support(selected, 2), holes))
+        outside = ImageChops.darker(nearby, exterior)
+        # A coincidental match around a corner is not enough evidence.
+        if ImageChops.darker(match, outside).histogram()[255] < 0.5 * outside.histogram()[255]:
+            continue
+        same = distance.point([255] * 12 + [0] * 244)
+        if ImageChops.darker(same, outside).histogram()[255] < 16:
+            continue
+        # Weaken the correction along mixed edges. Keep it inside the gap.
+        coverage = ImageChops.darker(gap, gap.filter(ImageFilter.BoxBlur(1)))
+        confidence = chroma.point(lambda v: max(0, min(255, (18 - v) * 24)))
+        yield ImageChops.multiply(coverage, confidence)
+
+
+def _clear_openings(frame, matte):
+    """Remove a bridge across a visible opening after resolving an ordered group.
+
+    A noisy, faint stripe can become solid when the model lists several objects
+    together. Trust an existing hole only where a continuous patch of the same
+    colour sits inside a contrasting, selected rim. Keep thin details that
+    actually differ from the background. Never change the cached instance masks.
+    """
+    bounds = matte.getbbox()
+    if not bounds or frame.size != matte.size:
+        return matte
+    solid = matte.crop(bounds).point([0] * 128 + [255] * 128)
+    holes = _enclosed(solid)
+
+    def area(mask):
+        return mask.histogram()[255]
+
+    if area(holes) < 256:
+        return matte
+    result = matte
+    for opening in pieces(holes, block=1, most=8):
+        count = area(opening)
+        if count < 256:
+            break  # pieces are returned largest first
+        x, y, right, bottom = opening.getbbox()
+        width, height = right - x, bottom - y
+        if min(width, height) < 12 or max(width, height) > 300:
+            continue
+        pad = min(128, max(width, height))
+        crop = (max(0, x - pad), max(0, y - pad), min(solid.width, right + pad), min(solid.height, bottom + pad))
+        sample = opening.crop(crop)
+        x0, y0 = bounds[:2]
+        region = (x0 + crop[0], y0 + crop[1], x0 + crop[2], y0 + crop[3])
+        rgb = frame.crop(region).convert("RGB")
+        colour = tuple(ImageStat.Stat(rgb, sample).median)
+        difference = _colour_distance(rgb, colour)
+        similar = difference.point([255] * 32 + [0] * 224)
+        if area(ImageChops.darker(similar, sample)) < 0.8 * count:
+            continue
+        selected = solid.crop(crop)
+        for gap in _strap_gaps(rgb, selected, sample, holes.crop(crop), colour, difference, count):
+            if result is matte:
+                result = matte.copy()
+            # Neighbouring openings may identify the same gap. Cap alpha once.
+            result.paste(ImageChops.darker(result.crop(region), ImageChops.invert(gap)), region)
+        surface = pieces(similar, touching=sample, block=1, most=1)[0]
+        left, top, r, b = surface.getbbox()
+        if min(left, top, surface.width - r, surface.height - b) < 5:
+            continue
+        if area(ImageChops.darker(surface, sample)) < 0.8 * count:
+            continue
+        # Only correct a substantial intrusion, not routine antialiasing.
+        inside = ImageChops.invert(grow_support(ImageChops.invert(surface), 2))
+        if area(ImageChops.darker(inside, selected)) < 24:
+            continue
+        if area(ImageChops.darker(surface, selected)) > 0.4 * area(surface):
+            continue
+        ring = ImageChops.subtract(grow_support(surface, 5), grow_support(surface, 2))
+        if area(ImageChops.darker(ring, selected)) < 0.85 * area(ring):
+            continue
+        if ImageStat.Stat(difference, ring).median[0] < 64:
+            continue
+        if result is matte:
+            result = matte.copy()
+        result.paste(0, region, surface)
+    return result
 
 
 def clean_matte(mask):
@@ -329,24 +556,41 @@ def clean_matte(mask):
     holes (between a chair's slats) stay empty, with their own soft edge (``_hole_edges``), and a matte with
     no sure part at all (glass) stays as it is."""
     mask = mask.point(lambda alpha: 0 if alpha < 6 else 255 if alpha >= 250 else alpha)
+    box = mask.getbbox()
+    if box is None:
+        return mask
+    # A small subject can occupy just a few percent of the model frame. Work
+    # on its nonempty region plus a margin, keeping the full frame's scale and
+    # the original reduction grid. The empty surround preserves open holes.
+    longer = max(mask.size)
+    block = max(1, math.ceil(longer / WORK))
+    margin = max(block, RIM + 1, round(HAZE * longer) + 1)
+    left, top = (max(0, (n - margin) // block * block) for n in box[:2])
+    right, bottom = (min(limit, -(-(n + margin) // block) * block) for n, limit in zip(box[2:], mask.size, strict=True))
+    if (right - left) * (bottom - top) < 0.8 * mask.width * mask.height:
+        region = mask.crop((left, top, right, bottom))
+        mask.paste(_clean_region(region, longer, block), (left, top))
+        return mask
+    return _clean_region(mask, longer, block)
+
+
+def _clean_region(mask, longer, block):
     sure = mask.point(lambda alpha: 255 if alpha >= SURE else 0)
     if sure.getbbox() is None:
         return mask
-    longer = max(mask.size)
-    block = max(1, math.ceil(longer / WORK))
     inside = _enclosed(_smaller(sure, block).point(lambda value: 255 if value >= 128 else 0))
     if inside.getbbox() is not None:
         inside = _larger(inside, block, mask.size)
         unsure = ImageChops.darker(ImageChops.darker(inside, ImageChops.invert(sure)), mask.point(lambda alpha: 255 if alpha else 0))
         # At the matte's own size: the soft edge of an empty hole is a few of its pixels wide, finer than the copy.
-        unsure = ImageChops.darker(unsure, ImageChops.invert(_hole_edges(mask, unsure)))
+        unsure = ImageChops.darker(unsure, ImageChops.invert(_hole_edges(mask, unsure, longer)))
         mask, sure = ImageChops.lighter(mask, unsure), ImageChops.lighter(sure, unsure)
     near = grow_support(_smaller(sure, block).point(lambda value: 255 if value else 0), max(2, round(HAZE * longer / block)))
     keep = ImageChops.lighter(_larger(near, block, mask.size), mask.point(lambda alpha: 255 if alpha >= FAINT else 0))
     return ImageChops.darker(mask, keep)
 
 
-def _hole_edges(mask, unsure):
+def _hole_edges(mask, unsure, longer):
     """The soft edges of ``mask``'s truly empty pixels, where they meet ``unsure`` (white): the faint pixels within
     ``RIM`` of an empty pixel and, beyond that, a ramp that runs on from the hole up to the sure part, followed to
     its end or to ``HAZE`` of the matte's longer side. A ramp pixel rises from the hole and falls from the sure part
@@ -357,7 +601,7 @@ def _hole_edges(mask, unsure):
     box = unsure.getbbox()
     if box is None:
         return edges
-    steps = max(0, round(HAZE * max(mask.size)) - RIM)
+    steps = max(0, round(HAZE * longer) - RIM)
     # Only around the unsure pixels: a path longer than the edge can grow does not reach them. One pixel more for the
     # neighbours a step compares with, so they are the matte's own pixels, not ones a filter repeats at the crop's edge.
     margin = RIM + steps + 1
@@ -475,11 +719,16 @@ def choose_box_matte(masks, rect, cut_edges=(False, False, False, False)):
     best_score = 0
     for mask in masks:
         peak = mask.getextrema()[1]
-        if peak < 8:
+        if not _visible(mask, peak):
             continue
         threshold = max(8, round(peak * 0.5))
         core = mask.point([0] * threshold + [255] * (256 - threshold))
         x1, y1, x2, y2 = core.getbbox()
+        # A fleck in a large box is not a match. Allow long thin and hollow
+        # objects even when their filled area is a tiny fraction of the box.
+        fleck = max(3, 2 * round(NEAR_CLICK * max(mask.size)) + 1)
+        if max(x2 - x1, y2 - y1) <= fleck and (x2 - x1) * 10 < right - left and (y2 - y1) * 10 < bottom - top:
+            continue
         # A matte cut off by the temporary crop needs a second look on the full image.
         touches = (x1 == 0, y1 == 0, x2 == mask.width, y2 == mask.height)
         if any(cut and touched for cut, touched in zip(cut_edges, touches, strict=True)):
@@ -498,12 +747,42 @@ def choose_box_matte(masks, rect, cut_edges=(False, False, False, False)):
     return clean_matte(best) if best is not None else None
 
 
+def _tight_box_matte(masks, rect):
+    """A tight, unambiguous enclosure of one solid instance can use the cached full frame.
+
+    Keep the close-up for wires, faint glass, little details and nested or clipped objects.
+    """
+    left, top, right, bottom = rect
+    box_area = (right - left) * (bottom - top)
+    best = None
+    for mask in masks:
+        peak = mask.getextrema()[1]
+        if not _visible(mask, peak):
+            continue
+        level = max(8, round(0.5 * peak))
+        x1, y1, x2, y2 = mask.point([0] * level + [255] * (256 - level)).getbbox()
+        overlap = max(0, min(right, x2) - max(left, x1)) * max(0, min(bottom, y2) - max(top, y1))
+        area = (x2 - x1) * (y2 - y1)
+        fit = overlap / (area + box_area - overlap)
+        if fit < 0.50:
+            continue
+        if best is not None or fit < 0.85 or overlap != area:
+            return None
+        if peak < 128 or min(x2 - x1, y2 - y1) < 64 or sum(mask.histogram()[128:]) < 0.25 * area:
+            return None
+        best = mask
+    return best
+
+
+_FRAME_LIMIT = 1536
+
+
 def model_frame(image):
     """Limit full-frame inference without losing original pixels for a smaller box."""
-    if max(image.size) <= 1536:
+    if max(image.size) <= _FRAME_LIMIT:
         return image
     frame = image.copy()
-    frame.thumbnail((1536, 1536), Image.Resampling.LANCZOS)
+    frame.thumbnail((_FRAME_LIMIT, _FRAME_LIMIT), Image.Resampling.LANCZOS)
     return frame
 
 
@@ -636,11 +915,18 @@ def _through_tunnel(app, url, progress, cancel):
 class WeVisOne:
     """Use the configured edit server, or an optional dedicated loopback GPU for selection."""
 
+    _listed = _answers = None
+
     def __init__(self, profile):
         self.config = Path(profile) / "selection-engine.json"
         self.process = None
-        self.cache_key, self.cached_masks = None, ()
+        self._answers = Answers(16 * 1024 * 1024, 24)
         self.parts_missed = False
+
+    def _questions(self, client, name, cancel, seconds):
+        if self._answers is None:
+            return questions(client, name, cancel, seconds)
+        return questions(client, name, cancel, seconds, answers=self._answers)
 
     def _stop_owned(self):
         if self.process is not None and self.process.poll() is None:
@@ -752,7 +1038,7 @@ class WeVisOne:
         """``ask`` and ``segment`` on the engine Select uses, for ``cast.find``. ``start``: the caller is about to
         start this engine anyway, so it may be started for them (see ``_courtesy_client``)."""
         client, left = self._courtesy_client(app, cancel, seconds, start=start, progress=progress)
-        return questions(client, encoder(client), cancel, left)
+        return self._questions(client, encoder(client), cancel, left)
 
     def whole(self, app, source, matte, described, cancel):
         """``matte`` with the parts of the object it left out (see ``whole``), or ``matte`` itself.
@@ -762,13 +1048,15 @@ class WeVisOne:
         from . import whole
 
         self.parts_missed = False
+        if bounded_subject(described):
+            return matte
         try:
             client, left = self._courtesy_client(app, cancel, whole.SECONDS)
-            ask, segment = questions(client, encoder(client), cancel, left)
+            ask, segment = self._questions(client, encoder(client), cancel, left)
             return whole.complete(source, matte, ask, segment, described, cancel) or matte
         except GenerationCancelled:
             raise
-        except Exception as err:  # noqa: BLE001 - the object is selected; its parts are a bonus
+        except Exception as err:  # The object is selected. Its parts are a bonus.
             if cancel():
                 raise
             # Busy: it kept missing its health check, or the questions waited out their time behind other work.
@@ -784,17 +1072,52 @@ class WeVisOne:
         name = encoder(client)
         if box is None:
             frame = model_frame(source)
-            masks = self._instances(client, name, frame, query, progress, cancel)
+            group = counted_position(query) if point is None else None
+            ordered = ordered_selection(query) if point is None and not group else None
+            if group or ordered:
+                noun = ordered.noun if ordered else group[2]
+                listed = self._instances(client, name, frame, f"all {noun}", progress, cancel)
+                chosen = ordered.choose(listed) if ordered else counted_masks(listed, group[0], group[1])
+                if chosen:
+                    return _clear_openings(frame, choose_matte(chosen, None))
+                progress(0.3, "Checking the requested group…")
+            # A specific fallback can use the smaller answers cache. Keep the
+            # full list for another rank or count on the same picture.
+            masks = self._instances(client, name, frame, query, progress, cancel, cache=not (group or ordered))
+            if point is None:
+                # An explicit singular position can be lost when the model grounds
+                # every instance of the noun. A normal description keeps the union.
+                where = position(query)
+                if where:
+                    one = at_position(masks, where[0])
+                    if one is not None:
+                        return clean_matte(one)
+                try:
+                    return choose_matte(masks, None)
+                except NothingFound:
+                    # Try once only. Do not discard colour, relative position, part,
+                    # count or exclusions in pursuit of just any matching object.
+                    subject = where[1] if where else request_subject(query)
+                    if not subject or query == subject:
+                        raise
+                    progress(0.3, "Checking the object description…")
+                    masks = self._instances(client, name, frame, subject, progress, cancel, cache=False)
+                    if where:
+                        one = at_position(masks, where[0])
+                        if one is None:
+                            raise
+                        return clean_matte(one)
+                    return choose_matte(masks, None)
             try:
                 listed = choose_matte(masks, point)
-            except ValueError:
-                if point is None or query != DEFAULT_QUERY:
+            except NothingFound:
+                if query != DEFAULT_QUERY:
                     raise
                 found = self._under_click(client, name, source, point, progress, cancel)
                 if found is None:
                     raise
                 return found
-            if point is None or query != DEFAULT_QUERY:
+            if query != DEFAULT_QUERY:
                 return listed
             return self._on_it(client, name, frame, point, listed, progress, cancel)
 
@@ -807,6 +1130,12 @@ class WeVisOne:
         crop_size = x2 - x1, y2 - y1
         if crop_size[0] * crop_size[1] < 0.75 * width * height:
             frame = model_frame(source.crop((x1, y1, x2, y2)))
+            if query == DEFAULT_QUERY and self._listed is not None and max(source.size) <= _FRAME_LIMIT:
+                if cancel():
+                    raise GenerationCancelled("Selection cancelled.")
+                warm = self._warm_box(client, name, source, frame, (left, top, right, bottom))
+                if warm is not None:
+                    return warm
             crop_box = (
                 (left - x1) / crop_size[0],
                 (top - y1) / crop_size[1],
@@ -830,6 +1159,32 @@ class WeVisOne:
             raise NothingFound("No object found in that box. Draw a box around the whole object or describe it.")
         return matte
 
+    def _warm_box(self, client, name, source, crop, rect):
+        """Look only in the local cache. Never ask for a full image just to try this shortcut."""
+        key = (client.base_url, name, fingerprint(source)[0], "instances", DEFAULT_QUERY)
+        saved = self._listed.get(key)
+        if saved is None:
+            return None
+        matte = _tight_box_matte(saved[1], rect)
+        if matte is None:
+            return None
+        # An earlier answer to exactly this crop takes precedence.
+        crop_key = (client.base_url, name, fingerprint(crop)[0], "instances", DEFAULT_QUERY)
+        if self._answers is not None and self._answers.get(crop_key) is not None:
+            return None
+        # The solid core can fit while a second, translucent object survives
+        # the haze cleanup far outside the box. Give the close-up its usual
+        # chance instead of clipping that second shape into a partial object.
+        cleaned = clean_matte(matte)
+        bounds = cleaned.getbbox()
+        if bounds is None:
+            return None
+        left, top, right, bottom = rect
+        x1, y1, x2, y2 = bounds
+        if max(left - x1, top - y1, x2 - right, y2 - bottom) > 3:
+            return None
+        return cleaned
+
     def _on_it(self, client, name, frame, point, listed, progress, cancel):
         """The thing at a click when the listed object under it is the picture's main subject: a small
         thing on it (an earring, a printed logo) that the model names when asked what is at the point.
@@ -839,7 +1194,7 @@ class WeVisOne:
             return listed
         progress(0.5, "Asking what is at that point…")
         try:
-            ask, segment = questions(client, name, cancel, 30.0)
+            ask, segment = self._questions(client, name, cancel, 30.0)
             label = named(ask(frame, POINT_QUESTION.format(x=round(point[0] * 1000), y=round(point[1] * 1000))))
             if label:
                 asked = choose_matte(segment(frame, f"the {label}"), point)
@@ -848,7 +1203,7 @@ class WeVisOne:
                     return asked
         except GenerationCancelled:
             raise
-        except Exception:  # noqa: BLE001 - no answer, or no match: the listed object stands
+        except Exception:  # If there is no answer or match, the listed object stands.
             if cancel():
                 raise
         return listed
@@ -870,7 +1225,7 @@ class WeVisOne:
             local = ((point[0] * width - x1) / (x2 - x1), (point[1] * height - y1) / (y2 - y1))
             try:
                 matte = choose_matte(self._instances(client, name, frame, DEFAULT_QUERY, progress, cancel, cache=False), local)
-            except ValueError:
+            except NothingFound:
                 if part is None:
                     break  # nothing there at this scale: a wider look will not show more of it
                 continue
@@ -881,7 +1236,7 @@ class WeVisOne:
             part = found
         progress(0.5, "Asking what is at that point…")
         try:
-            ask, segment = questions(client, name, cancel, 30.0)
+            ask, segment = self._questions(client, name, cancel, 30.0)
             frame = model_frame(source)
             label = named(ask(frame, POINT_QUESTION.format(x=round(point[0] * 1000), y=round(point[1] * 1000))))
             if label:
@@ -893,7 +1248,7 @@ class WeVisOne:
                 return whole if sum(whole.histogram()[128:]) >= sum(part.histogram()[128:]) else part
         except GenerationCancelled:
             raise
-        except Exception:  # noqa: BLE001 - no answer, or no match: the close-up's part of the object is better than nothing
+        except Exception:  # If there is no answer or match, keep what the close-up showed.
             if cancel():
                 raise
         return part
@@ -901,15 +1256,22 @@ class WeVisOne:
     def _instances(self, client, name, source, query, progress, cancel, *, cache=True):
         if cancel():
             raise GenerationCancelled("Selection cancelled.")
-        stream = io.BytesIO()
-        source.save(stream, "PNG", compress_level=1)
-        data = stream.getvalue()
+        pixels, data = fingerprint(source)
+        key = (client.base_url, name, pixels, "instances", query)
+        # Close-ups and attached parts can never evict the often expensive full list.
+        if cache and self._listed is None:
+            self._listed = Answers(48 * 1024 * 1024, 1)
+        answers = self._listed if cache else self._answers
+        if answers is not None:
+            saved = answers.get(key)
+            if saved is not None:
+                return saved[1]
+        data = data or png(source)
         digest = hashlib.sha256(data).hexdigest()
-        key = (client.base_url, name, digest, query)
-        if key == self.cache_key:
-            return self.cached_masks
         path = client.upload_image(f"{digest}.png", data, subfolder="openfill/selection")
         for attempt in (1, 2):
+            if cancel():
+                raise GenerationCancelled("Selection cancelled.")
             prompt_id = client.queue_prompt(workflow(name, path, query))
             try:
                 history = client.wait_for(
@@ -927,18 +1289,7 @@ class WeVisOne:
                     raise
                 client.clear_cache()  # the server can load pictures again; ask once more
         outputs = history.get("outputs", {}).get("5", {}).get("images", [])
-        masks = []
-        for item in outputs:
-            if cancel():
-                raise GenerationCancelled("Selection cancelled.")
-            if item.get("type") != "temp":
-                raise ValueError("The selection engine returned an unexpected preview.")
-            raw = client.view(item["filename"], item.get("subfolder", ""), "temp")
-            with Image.open(io.BytesIO(raw)) as image:
-                if image.size != source.size:
-                    raise ValueError("The selection mask does not match the image dimensions.")
-                masks.append(image.convert("L"))
-        # Bound retained masks. Repeated clicks on the same composite normally need no GPU pass.
-        if cache and source.width * source.height * len(masks) <= 48 * 1024 * 1024:
-            self.cache_key, self.cached_masks = key, masks
+        masks = _preview_masks(client, outputs, source.size, cancel)
+        if answers is not None and any(_visible(m, m.getextrema()[1]) for m in masks):
+            answers.put(key, "", masks)
         return masks

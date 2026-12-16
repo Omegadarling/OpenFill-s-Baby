@@ -199,7 +199,19 @@ class ServerManager:
                 except (OSError, RuntimeError) as err:
                     raise BackendUnavailable(str(err)) from err
                 return url
-        if self.is_healthy(url):
+        healthy = self.is_healthy(url)
+        if not healthy and self.settings.remote_fibo:
+            from . import job_inputs
+
+            if job_inputs.retry_after_disconnect(url):
+                # A busy engine can miss one probe between two successful passes.
+                # Recheck availability only. Never replay a submitted prompt.
+                if cancel and cancel():
+                    raise GenerationCancelled("cancelled while checking the AI backend")
+                healthy = self.is_healthy(url)
+                if cancel and cancel():
+                    raise GenerationCancelled("cancelled while checking the AI backend")
+        if healthy:
             self.touch()
             return url
         if self.settings.remote_fibo:

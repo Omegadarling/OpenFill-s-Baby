@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP_PARTS = {"__pycache__", "e2e", "tests"}
+SKIP_PARTS = {"__pycache__", "e2e", "tests", ".cgcignore", ".gitnexus", ".ruff_cache"}
 SKIP_SUFFIXES = {".pyc", ".pyo"}
 # GIMP-only modules of the core are left out: the companion never imports them.
 GIMP_ONLY = {

@@ -234,11 +234,25 @@ class AutomaticTests(unittest.TestCase):
         self.assertEqual([layer.label for layer in layers], ["Qwen", "LaMa"])
         self.assertIn("RORem could not make a repair", svc.state.notices[0])
 
+    def test_a_remaining_object_cannot_hide_a_grey_guide_even_as_a_last_resort(self):
+        from openfill.remote_models import IDEOGRAM46_INT8_ID
+
+        grey = self.picture.copy()
+        grey.paste((128, 128, 128), (100, 80, 112, 121))
+        svc = service(self.profile, {QWEN21_LIGHTNING_ID: ValueError("failed"), IDEOGRAM46_INT8_ID: grey})
+        svc.app.installed_models = lambda mode: [SimpleNamespace(id=i, name=i)
+                                                  for i in (QWEN21_LIGHTNING_ID, IDEOGRAM46_INT8_ID)]
+        image = PCImage(svc.bridge, "picture.png", 0)
+        with self.assertRaisesRegex(ValueError, "failed"):
+            svc._remove_auto(image, svc.app, 7, 1)
+        self.assertFalse(image.pending)
+
     def test_when_every_repair_leaves_the_object_the_artist_still_sees_them_with_a_warning(self):
         svc = service(self.profile, {ROREM_ID: self.picture, QWEN21_LIGHTNING_ID: self.picture, LAMA_ID: self.picture})
         _image, layers = self.run_auto(svc)
         self.assertEqual(len(layers), 2)
         self.assertIn("Every method left part of the object", svc.state.notices[-1])
+        self.assertIsNone(svc.state.candidate_at)
 
     def test_no_repair_at_all_is_an_error_and_more_variations_ask_for_more_results(self):
         failing = service(
@@ -351,6 +365,20 @@ class AutomaticTests(unittest.TestCase):
         with patch("openfill_photocraft.service.threading.Thread") as thread:
             svc._start("fill", {"remove": True})
         self.assertEqual(thread.call_args.kwargs["args"][1]["removal"], H3_IMAGE_ID)
+
+    def test_choice_log_distinguishes_identical_method_names_and_limits_timing_fields(self):
+        svc = service(self.profile, {})
+        svc.layers = [staged(wall(), self.selection, "RORem"), staged(wall(), self.selection, "RORem")]
+        svc._choice_kind = "fill"
+        svc._choice_info = {
+            "automatic": True, "share": 0.009, "preview_ms": 1205, "ready_ms": 2431, "prompt": "never record me"
+        }
+        svc.state.shown = 1
+        svc._log_choice("selected")
+        row = json.loads((self.profile / "removal-choices.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(row["kept_index"], 1)
+        self.assertEqual((row["preview_ms"], row["ready_ms"]), (1205, 2431))
+        self.assertNotIn("prompt", row)
 
     def test_keeping_a_result_records_its_method_without_pixels(self):
         svc = service(self.profile, {})

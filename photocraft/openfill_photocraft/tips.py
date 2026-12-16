@@ -11,6 +11,7 @@ line. Star figures for the removal methods are the means of the finished ratings
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from openfill.remote_models import (
@@ -285,21 +286,29 @@ GENERATE.update({model_id: MODELS[model_id].split("\nFor Remove: ")[0] for model
 GENERATE_TEMPLATES = {
     "sdxl_edit": f"An SDXL checkpoint: draws the picture in 25 steps, at about 1 megapixel. {_WHOLE}",
 }
-GENERATE_ANY = f"Makes a picture from the description alone. {_WHOLE}"
+GENERATE_ANY = f"Makes a picture from the description. {_WHOLE}"
 
 
 def generate_tip(model_id: str, rows: Any = ()) -> str:
     """The tip for a model in Generate's menu."""
-    if model_id in GENERATE:
-        return GENERATE[model_id]
-    row = next((r for r in rows if r.get("id") == model_id), None)
-    return GENERATE_TEMPLATES.get((row or {}).get("template") or "", GENERATE_ANY)
+    if model_id == gen.AUTO:
+        return gen.AUTO_TIP
+    row = next((r for r in rows if r.get("id") == model_id), {})
+    tip = GENERATE.get(model_id, GENERATE_TEMPLATES.get(row.get("template") or "", GENERATE_ANY))
+    limit = row.get("generateReferenceLimit", 0)
+    if limit:
+        tip += f" Supports up to {limit} reference image" + ("s." if limit != 1 else ".")
+    return tip
 
 
 def generate_tips(rows: Any) -> dict[str, str]:
     """The tips the browser view shows in Generate's menu: one for each model that can start from text."""
-    return {row["id"]: generate_tip(row["id"], rows) for row in rows
-            if gen.CAPABILITY in (row.get("capabilities") or ())}
+    result = {
+        row["id"]: generate_tip(row["id"], rows) for row in rows if gen.CAPABILITY in (row.get("capabilities") or ())
+    }
+    if gen.offered(i for i, _ in gen.models(rows)):
+        result[gen.AUTO] = gen.AUTO_TIP
+    return result
 
 
 def model_tip(model_id: str, rows: Any = (), mode: str = "") -> str:
@@ -353,11 +362,13 @@ FEATHER_GROWTH = (
     "Automatic grows it first, so the soft edge lies outside the object."
 )
 
+TOGGLE_KEYS = "Control+Option+O" if sys.platform == "darwin" else "Ctrl+Alt+O"
+
 CONTROLS = {
     # header and sections
     "status": "The AI engine: Ready, starting, or what is missing. Details are under Engine.",
-    "collapse": "Fold the panel into a small strip in PhotoCraft. Click the strip to open it again.",
-    "pill": "OpenFill: click to open the panel. Drag to move the strip.",
+    "collapse": f"Hide the Canvas controls. Click Joey or press {TOGGLE_KEYS} to restore them.",
+    "pill": f"Click Joey or press {TOGGLE_KEYS} to show OpenFill. Drag to move Joey.",
     "section": "Show or hide this section.",
     "grip": "Drag to reorder the sections, or focus it and use the Up and Down arrows.",
     # the setup card
@@ -366,7 +377,7 @@ CONTROLS = {
     "setup.help": "Open the install guide in your browser.",
     "setup.models": "Open Manage Models to download a model, or to see the ones an existing server has.",
     # modes
-    "mode.generate": "Generate: make a new picture from a description alone, with a model on the engine. It becomes "
+    "mode.generate": "Generate a new picture from a description and optional reference images. It becomes "
                      "a new layer, or a new image when none is open, and takes nothing from the document. With a "
                      "selection, the picture is made inside the selection.",
     "mode.select": "Select: pick an object by clicking it, dragging a box around it or describing it. The result is "
@@ -405,7 +416,7 @@ CONTROLS = {
     "variations.generate": "How many pictures to make. They all go in as layers with the first one showing; "
                            "show another in PhotoCraft's Layers panel. More take longer.",
     "model": "The model that runs this tool. The choice is remembered.",
-    "references": "Extra images the prompt can refer to. Qwen and FIBO edit models use them.",
+    "references": "Attach images to guide a supported model. Generate and Edit have separate reference lists.",
     "go.fill": "Run the edit on the selection.",
     "go.expand": "Add the new canvas and paint it.",
     "go.txt2img": "Create the picture.",
@@ -422,7 +433,7 @@ CONTROLS = {
                      "The wheel zooms.",
     "expand.margin": "Pixels to add on this side. A negative value crops it.",
     # create
-    "size": "The size of the created picture: Square 1024 x 1024, Landscape 1216 x 832, Portrait 832 x 1216.",
+    "size": "Choose an aspect ratio and enter megapixels (MP). The preview shows the actual size supported by the model.",
     "target.image": "Open the result as a new PhotoCraft image.",
     "target.layer": "Add the result as a layer in the current image.",
     # results
@@ -431,14 +442,13 @@ CONTROLS = {
     "keep_all": "Keep every result as a layer in one group, with the shown one visible.",
     "discard": "Remove every result. The image stays as it was.",
     # reference images
-    "refs.add": "Add up to the number of images the model allows (PNG, JPEG or WebP). Name them in the prompt "
-                "by the labels shown.",
+    "refs.add": "Add PNG, JPEG or WebP images up to the selected model's limit. Use the labels shown in the prompt.",
     "refs.up": "Move this image earlier. The order sets its label in the prompt.",
     "refs.down": "Move this image later. The order sets its label in the prompt.",
     "refs.remove": "Take this image off the list. The file is not deleted.",
     # models
     "models.hardware": "This computer's graphics card, memory and free disk space, or the engine the models are on.",
-    "models.visible": "Show this model in the Model dropdown. Unchecking hides it without uninstalling.",
+    "models.visible": "Global applies to all supported tools. Choose Per mode to show this model only in checked tools.",
     "models.download": "Download this model into the ComfyUI folder. You can keep working meanwhile.",
     "models.install": "Install the ComfyUI nodes this model needs.",
     "models.uninstall": "Delete this model's files. Files other models use are kept.",

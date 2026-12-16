@@ -153,7 +153,8 @@ class GeneratePanelTests(unittest.TestCase):
         bar.select_tab("generate")
         self.assertEqual(bar.tab.get(), "generate")
         self.assertEqual(bar.model_label.get(), "Model")
-        self.assertIn("references", bar.sections.hidden)
+        self.assertNotIn("references", bar.sections.hidden)
+        self.assertIn("generation", bar.sections.hidden)
         self.assertNotIn(bar.edit_tools, bar._shown["parts"])
         self.assertIn(bar.prompt, bar._shown["parts"])
         self.assertIn(bar.options, bar._shown["parts"])
@@ -184,6 +185,24 @@ class GeneratePanelTests(unittest.TestCase):
         bar.select_tab("fill")
         bar.select_tab("generate")
         self.assertEqual(bar._model(), MOSS_IMAGE_ID)  # the saved pick, while the engine offers it
+
+    def test_automatic_reference_limit_uses_only_visible_eligible_models(self):
+        from openfill.remote_models import IDEOGRAM46_INT8_ID, IDEOGRAM46_INT8_MAGIC_ID
+
+        bar = self.bar
+        for ident, name, limit in ((IDEOGRAM46_INT8_ID, "Plain", 1), (IDEOGRAM46_INT8_MAGIC_ID, "Magic", 9)):
+            self.facts["models"]["txt2img"].append((ident, name))
+            self.facts["rows"].append(dict(self.facts["rows"][0], id=ident, name=name, generateReferenceLimit=limit))
+        self.facts["rows"][0]["generateReferenceLimit"] = 4
+        bar.select_tab("generate")
+        bar._model_picked("Automatic")
+        self.assertEqual(bar._reference_options(self.facts), (4, ""))
+        self.service.app.settings.model_modes[FLUX3_KLEIN_ID] = ["edit"]
+        bar._fill_models()
+        self.assertEqual(bar._model(), generate.AUTO)
+        self.assertEqual(bar._reference_options(self.facts), (1, ""))
+        bar._model_picked("Magic")
+        self.assertEqual(bar._reference_options(self.facts), (9, ""))
 
     def test_multi_engine_gives_generate_an_engine_of_its_own(self):
         assignments = self.bar.settings_view.engine.assignments
@@ -240,7 +259,12 @@ class GeneratePanelTests(unittest.TestCase):
     def test_go_starts_generate_with_the_size_and_model(self):
         bar = self.bar
         bar.select_tab("generate")
-        bar.pick_size("Landscape")
+        self.snapshot["document"] = None
+        next(r for r in self.facts["rows"] if r["id"] == FLUX3_KLEIN_ID)["template"] = "flux3_klein_edit"
+        bar.pick_size("16:9")
+        bar.megapixels.set("1.5")
+        bar._update()
+        self.assertIn("1632 × 912", bar.size_px.cget("text"))
         bar.prompt.set("A lighthouse at dusk")
         bar.generate()
         self.service.start.assert_called_once_with(
@@ -251,8 +275,8 @@ class GeneratePanelTests(unittest.TestCase):
                 "model": FLUX3_KLEIN_ID,
                 "prompt": "A lighthouse at dusk",
                 "negative": "",
-                "width": 1216,
-                "height": 832,
+                "ratio": "16:9", "megapixels": "1.5", "width": 1632,
+                "height": 912,
                 "engineSource": "Studio",
             },
         )

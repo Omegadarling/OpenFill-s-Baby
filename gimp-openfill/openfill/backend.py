@@ -27,9 +27,9 @@ H3_IMAGE_EDIT_TEMPLATE = "h3_image_edit"
 MOSS_ANYPAINT_TEMPLATE = "moss_anypaint"
 # MOSS-Image on its own (no AnyPaint adapter): a picture from a prompt alone, nothing to edit.
 MOSS_IMAGE_TEMPLATE = "moss_image_txt2img"
-# Ideogram 4.6 Dev: a picture from a prompt alone. Its reference editing is not offered here.
+# Ideogram 4.6 Dev: text and optional reference conditioning on capable engines.
 IDEOGRAM46_TEMPLATE = "ideogram46_txt2img"
-# FLUX 3 Image Klein (ComfyUI packaging): one picture, the selection greyed in the reference, selection edits only.
+# FLUX 3 Image Klein: selection edits use a grey guide; Generate accepts separate reference images.
 FLUX3_KLEIN_EDIT_TEMPLATE = "flux3_klein_edit"
 EDIT_REFERENCE_OPTIONS = {
     QWEN21_EDIT_TEMPLATE: (15, "<imageN>"),
@@ -118,6 +118,7 @@ class ModelSpec:
     # magic prompt LoRA, which goes on the text encoder.
     lora: str = ""
     lora2: str = ""  # second LoRA after ``lora`` (MOSS AnyPaint's 8-step DMD2 adapter)
+    reference_multi_latent: bool = True  # optional node for Generate on an Ideogram server
 
     @property
     def uses_fooocus(self) -> bool:
@@ -205,6 +206,7 @@ class Txt2ImgRequest:
     negative: str
     model: ModelSpec
     sampling: Sampling = field(default_factory=Sampling)
+    reference_images: tuple[bytes, ...] = ()  # PNG attachments only, never document pixels
 
 
 @dataclass

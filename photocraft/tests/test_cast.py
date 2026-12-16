@@ -345,6 +345,35 @@ class RuleTests(unittest.TestCase):
 
 
 class FindTests(unittest.TestCase):
+    def test_only_automatic_takes_a_washed_out_reflection_with_two_matching_answers(self):
+        mirror = (155, 161, 205, 205)
+        image = Image.new("RGB", SIZE, (20, 20, 20))
+        ImageDraw.Draw(image).rectangle(OBJECT, fill=(220, 220, 220))
+        ImageDraw.Draw(image).rectangle(mirror, fill=(70, 70, 70))
+        candidates = {kind: [matte(mirror)] for kind in cast.KINDS}
+        ask, segment, _, _ = model(casts=candidates)
+        self.assertIsNone(cast.find(image, matte(OBJECT), ask, segment).mask)
+        ask, segment, _, queries = model(casts=candidates)
+        result = cast.find(image, matte(OBJECT), ask, segment, automatic=True)
+        self.assertEqual(result.words, "reflection")
+        self.assertEqual(result.mask.getpixel(middle(mirror)), 255)
+        self.assertEqual(result.mask.getpixel((180, 220)), 0)
+        self.assertEqual(len(queries), 3)
+
+    def test_automatic_does_not_relax_the_rule_for_one_answer_or_a_nearby_patch(self):
+        image = Image.new("RGB", SIZE, (20, 20, 20))
+        ImageDraw.Draw(image).rectangle(OBJECT, fill=(220, 220, 220))
+        mirror = (155, 161, 205, 205)
+        half = (155, 161, 178, 205)
+        ImageDraw.Draw(image).rectangle(mirror, fill=(70, 70, 70))
+        for boxes in ([], [half], [mirror, half]):
+            ask, segment, _, _ = model(casts={"shadow": [matte(mirror)],
+                                             "reflection": [matte(box) for box in boxes]})
+            self.assertIsNone(cast.find(image, matte(OBJECT), ask, segment, automatic=True).mask)
+        ImageDraw.Draw(image).rectangle(mirror, fill=(35, 35, 35))
+        ask, segment, _, _ = model(casts={kind: [matte(mirror)] for kind in cast.KINDS})
+        self.assertIsNone(cast.find(image, matte(OBJECT), ask, segment, automatic=True).mask)
+
     def test_the_objects_shadow_is_added_and_named(self):
         ask, segment, asked, described = model(casts={"shadow": [matte(SHADOW)]})
         found = cast.find(picture(), matte(OBJECT), ask, segment)

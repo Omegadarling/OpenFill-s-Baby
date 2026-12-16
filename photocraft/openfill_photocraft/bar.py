@@ -1,14 +1,10 @@
 # OpenFill for PhotoCraft
 # SPDX-License-Identifier: Apache-2.0
-"""The OpenFill panel: a window without a title bar that stays on top of PhotoCraft, like
-Photoshop's contextual task bar. Its header moves the whole panel. Inside, the edit tools,
-references and settings share one scrollable stack of collapsible, reorderable sections.
-Generate and Cancel stay at the bottom. Result actions follow the thumbnails. The whole panel
-can fold into a small strip in PhotoCraft.
+"""Canvas desktop controller for OpenFill.
 
-Tk runs on the main thread; the job runs in the service's worker thread, and slower
-look-ups (models on disk, ComfyUI) in a refresher thread. The panel only reads their
-results.
+The withdrawn Tk root owns the shared model, settings and job controls. The movable
+Canvas surfaces and Joey are the only desktop views. Background work posts to the
+Tk thread through call_soon.
 """
 
 from __future__ import annotations
@@ -25,9 +21,10 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw
 
+from openfill.config import model_visible
 from openfill.remote_models import H3_IMAGE_ID
 
-from . import edit_plan, ui
+from . import edit_plan, generate_size, ui
 from . import generate as gen
 from .cast import OPTION as CAST_OPTION
 from .edit_plan import AUTO_EDIT
@@ -48,9 +45,7 @@ THUMB_COLUMNS = 5
 
 TABS = ((gen.KIND, gen.TITLE), ("select", "Select"), ("fill", "Edit"), ("remove", "Remove"))
 EDIT_TOOLS = (("fill", "Fill"), ("expand", "Expand"), ("txt2img", "Create"))
-CREATE_SIZES = (("Square", 1024, 1024), ("Landscape", 1216, 832), ("Portrait", 832, 1216))
 STARTER = ("lama-big", "dreamshaper-8-inpainting")
-HEAD_H = 45  # the header and its divider
 FOOTER_H = 65  # the action bar: divider, 12 px, a 36 px button, 16 px
 GO = {
     gen.KIND: gen.TITLE,
@@ -76,35 +71,11 @@ SETUP_TIPS = {  # the setup card's buttons, by label
 NO_MODELS = "No models installed"
 # Marks of the context line that only say what it is about; they draw no icon (a square there read as a checkbox).
 NEUTRAL_MARKS = ("selection", "image")
-STATUS_COLOR = {"Ready": OK, "Not set up": WARN, "Checking...": DIM, "Starting the AI engine...": WARN}
 
 
 def icon_image(size: int = 64) -> Image.Image:
-    """OpenFill's window icon: a white four-point sparkle on a blue rounded square."""
+    """Use the same Joey artwork as the Canvas toolbar."""
     return ui.app_icon_image(size)
-
-
-def primary_monitor() -> tuple[int, int, int, int] | None:
-    """(x, y, width, height) of the primary monitor (X11 and XWayland, through xrandr)."""
-    import re
-    import shutil
-    import subprocess
-
-    if not shutil.which("xrandr"):
-        return None
-    try:
-        out = subprocess.run(["xrandr", "--listmonitors"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    monitors = []
-    for line in out.splitlines():
-        m = re.match(r"\s*\d+:\s+\+(\*?)\S+\s+(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)", line)
-        if m:
-            monitors.append((m.group(1) == "*", int(m.group(4)), int(m.group(5)), int(m.group(2)), int(m.group(3))))
-    if not monitors:
-        return None
-    best = next((m for m in monitors if m[0]), monitors[0])
-    return best[1], best[2], best[3], best[4]
 
 
 def short_name(name: str) -> str:
@@ -400,7 +371,8 @@ class Bar:
     """The window. ``show(action)`` is what the Filter > Plug-ins entry calls."""
 
     def __init__(
-        self, service: Service, watcher: Watcher, page_url: str, profile: Path, *, api: Api | None = None
+        self, service: Service, watcher: Watcher, page_url: str, profile: Path, *,
+        api: Api | None = None, editor_pid: int | None = None,
     ) -> None:
         from .web import Api
 
@@ -408,18 +380,18 @@ class Bar:
         self.api = Api(service) if api is None else api
         self.settings_file = profile / "bar.json"
         self.prefs = self._load_prefs()
+        for retired in ("canvasEnabled", "canvasFolded", "collapsed", "pill_off", "told_reopen"):
+            self.prefs.pop(retired, None)
         self.calls: queue.Queue = queue.Queue()  # actions from other threads
         self.refresher = Refresher(service, profile / "bar-models.json")
         self.wrap = CW
         self.colors = {"BG": BG, "OK": OK, "BAD": BAD, "DIM": DIM, "TEXT": TEXT, "WARN": WARN}
         self.root = tk.Tk(className="OpenFill")
+        self.root.withdraw()  # Shared controls live here. Only Canvas toplevels are ever mapped.
         self.root.title("OpenFill")
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
-        self.frameless = ui.make_borderless(self.root)  # before it is tied to PhotoCraft or shown
-        self.root.attributes("-topmost", True)  # dropped when tied to PhotoCraft (Windows)
-        self.root.protocol("WM_DELETE_WINDOW", self.collapse)  # closing folds it back to the strip
-        ui.own_tag(self.root).bind_class(ui.own_tag_name(self.root), "<Unmap>", self._unmapped, add="+")
+        self.root.protocol("WM_DELETE_WINDOW", self.hide)
         self.fonts = ui.fonts(self.root)
         self.small = self.fonts.small
         self.bold = self.fonts.bold
@@ -431,11 +403,15 @@ class Bar:
         from .tether import Tether
 
         self.tether = Tether()
+        self.tether.editor_pid = editor_pid
+        self._mac_shortcut = None
+        self._aqua_toggle = None
         self.tab = tk.StringVar(value="fill")
         self.variations = tk.IntVar(value=max(1, min(5, int(self.prefs.get("variations", 1)))))
         self.model_choice = tk.StringVar(value="")
         self.target = tk.StringVar(value="image")
-        self.size_name = tk.StringVar(value="Square")
+        self.size_name = tk.StringVar(value="1:1")
+        self.megapixels = tk.StringVar(value="1")
         self._preview_seq = -1
         self._images: list[Any] = []  # keep PhotoImages alive
         self._thumbs_for: tuple = ()
@@ -445,6 +421,14 @@ class Bar:
         self._shown: dict[str, Any] = {}  # what each part last showed, so a tick changes only what changed
         self._build()
         self._place()
+        if not self.tether.available and self.root.tk.call("tk", "windowingsystem") == "aqua":
+            from .mac_shortcut import AquaToggle
+
+            self._aqua_toggle = AquaToggle(self.root)
+        elif not self.tether.available:
+            self.root.bind_all("<Control-Alt-o>", self._local_toggle, add="+")
+            self.root.bind_all("<KeyRelease-o>", self._local_release, add="+")
+            self.root.bind_all("<FocusOut>", self._local_release, add="+")
         self.root.after(150, self._tick)
         self.root.after(30, self._drain)
 
@@ -466,11 +450,7 @@ class Bar:
         from .panels import ReferenceView, SectionStack, SettingsViews
 
         root, f = self.root, self.fonts
-        self._build_header()
-        ui.divider(root).pack(fill="x")
-        # The body scrolls as a whole when the screen is too short for it (no scroll bar).
-        # The window's size is set by the panel (one geometry change per switch, see _resize);
-        # the body takes what the header and the action bar leave.
+        # The unmapped controls still share the model, selection, settings and job state with Canvas.
         self.footer = ui.frame(root)
         self.footer.pack(side="bottom", fill="x")
         self.scroller = tk.Canvas(root, width=W, height=10, bg=BG, bd=0, highlightthickness=0, yscrollincrement=1)
@@ -485,7 +465,6 @@ class Bar:
             root.bind_all("<TouchpadScroll>", self._wheel, add="+")
         except tk.TclError:
             pass
-        self._bottom: int | None = None  # the bottom edge the panel keeps (where it opened from the strip)
         self._resize_soon = False
         self.sections = SectionStack(
             self.inner,
@@ -541,15 +520,15 @@ class Bar:
 
         # Create: size and destination
         self.create_rows = ui.frame(m)
-        self.size_seg = ui.Seg(
-            self._row(self.create_rows, "Size"),
-            [(label, label) for label, _w, _h in CREATE_SIZES],
-            self.pick_size,
-            ui.FIELD_W,
-            12,
-        )
-        self.size_seg.pack(side="left")
-        self.size_buttons = {label: _SegKey(self.size_seg, label) for label, _w, _h in CREATE_SIZES}
+        size_row = self._row(self.create_rows, "Ratio")
+        self.ratio_box = ui.Select(size_row, 112, self.pick_size)
+        self.ratio_box.set_values(list(generate_size.RATIOS))
+        self.ratio_box.pack(side="left")
+        self.mp_entry = tk.Entry(size_row, textvariable=self.megapixels, width=7, justify="right",
+                                 font=self.fonts.body, bg=ui.PANEL, fg=ui.TEXT, insertbackground=ui.TEXT,
+                                 relief="flat", bd=5, highlightthickness=1, highlightbackground=ui.LINE)
+        self.mp_entry.pack(side="left", padx=(12, 6))
+        ui.small(size_row, "MP", wrap=0).pack(side="left")
         self.size_px = ui.small(self.create_rows, "", wrap=ui.FIELD_W, anchor="center")
         self.size_px.pack(fill="x", padx=(LABEL_W + 12, 0), pady=(4, 0))
         self.target_seg = ui.Seg(
@@ -639,7 +618,7 @@ class Bar:
         root.bind("<Escape>", lambda _e: self.service.cancel() if self.service.busy() else None)
         self.select_tab("fill")
         self.pick_variations(self.variations.get())
-        self.pick_size("Square")
+        self.pick_size("1:1")
         self._update_target()
 
     def _attach_tips(self) -> None:
@@ -647,17 +626,17 @@ class Bar:
         from . import tips
 
         c = tips.CONTROLS
-        for widget in (self.status, self.status_dot):
-            ui.tip(widget, c["status"])
-        ui.tip(self.collapse_button, c["collapse"])
-        ui.tip(self.pill, c["pill"])
+        ui.tip(self.pill_canvas, lambda _event: (
+            "Waiting for PhotoCraft. Enlarge its window to show OpenFill." if self.canvas_waiting else c["pill"]
+        ))
         self.modes.set_tips(lambda key: c.get(f"mode.{key}", ""))
         self.edit_tools.set_tips(lambda key: c.get(f"tool.{key}", ""))
         ui.tip(self.context_row, c["context"])
         self.remove_scene_box.set_tips(c["remove.kind"], self._scene_tip)
         ui.tip(self.remove_cast, c["remove.cast"])
         ui.tip(self.prompt, c["prompt"])
-        self.size_seg.set_tips(lambda key: c["size"] if key else "")
+        self.ratio_box.set_tips(c["size"])
+        ui.tip(self.mp_entry, c["size"])
         self.target_seg.set_tips(lambda key: c.get(f"target.{key}", ""))
         # Generate's pictures arrive as layers with no picker, so its Variations tip says so.
         self.var_seg.set_tips(
@@ -703,68 +682,38 @@ class Bar:
         holder.pack(side="left", padx=(12, 0))
         return holder
 
-    def _build_header(self) -> None:
-        f = self.fonts
-        head = self.header = ui.frame(self.root, width=W, height=44)
-        head.pack_propagate(False)
-        head.pack(fill="x")
-        self.collapse_button = ui.IconButton(head, "collapse", self.collapse)
-        self.collapse_button.pack(side="right", padx=(2, 10))
-        self.head_tools = ui.frame(head)
-        logo = tk.Label(self.head_tools, image=ui.app_icon(18, BG), bg=BG, bd=0, highlightthickness=0)
-        logo.pack(side="left")
-        name = ui.text(self.head_tools, "OpenFill", f.bold)
-        name.pack(side="left", padx=(8, 0))
-        self.status_dot = tk.Label(self.head_tools, bg=BG, bd=0, highlightthickness=0)
-        self.status_dot.pack(side="left", padx=(12, 0))
-        self.status = ui.small(self.head_tools, "Checking...", wrap=0)
-        self.status.pack(side="left", padx=(6, 0))
-        self.head_tools.pack(side="left", padx=(PAD, 0), fill="y")
-        ui.drag_handle(
-            (head, self.head_tools, logo, name, self.status_dot, self.status),
-            self.root,
-            self._dragged,
-        )
-
     def _build_pill(self) -> None:
-        """The collapsed panel: a small strip in a corner of PhotoCraft; a click opens the panel."""
+        """The movable Joey button is the only return target while hidden."""
         self.pill = tk.Toplevel(self.root, bg=PANEL)
         self.pill.title("OpenFill")
         self.pill.resizable(False, False)
-        self.pill.protocol("WM_DELETE_WINDOW", self.hide)
-        ui.make_borderless(self.pill, keyboard=False)  # a chip, not a window: it is tied to PhotoCraft's
+        self.pill.protocol("WM_DELETE_WINDOW", self.toggle_gui)
+        # Joey is the only local shortcut target while the controls are hidden.
+        # On Aqua a borderless override cannot accept keyboard input.
+        ui.make_borderless(self.pill, keyboard=True)
         self.pill.attributes("-topmost", True)  # dropped when tied to PhotoCraft (Windows)
         self.pill.withdraw()
         self.pill_canvas = tk.Canvas(
-            self.pill, width=236, height=36, bg=PANEL, bd=0, highlightthickness=0, cursor="hand2"
+            self.pill, width=42, height=42, bg=PANEL, bd=0, highlightthickness=0, cursor="hand2"
         )
         self.pill_canvas.pack()
         self.pill_canvas.bind("<ButtonPress-1>", self._pill_press)
         self.pill_canvas.bind("<B1-Motion>", self._pill_drag)
         self.pill_canvas.bind("<ButtonRelease-1>", self._pill_release)
-        self.collapsed = False
+        self.gui_hidden = self.canvas_waiting = False
+        self._joey_offset = (24, 64)
         self._pill_grab: tuple[int, int, int, int] | None = None
-        self._pill_shown: tuple = ()
-        self._draw_pill("Checking...", DIM, None)
-
-    def _draw_pill(self, status: str, color: str, fraction: float | None) -> None:
-        key = (status, color, None if fraction is None else round(fraction, 3))
-        if key == self._pill_shown:
-            return
-        self._pill_shown = key
-        c, f = self.pill_canvas, self.fonts
-        c.delete("all")
-        c.create_rectangle(0, 0, 235, 35, outline=LINE, fill=PANEL)
-        c.create_image(11, 9, image=ui.app_icon(18, PANEL), anchor="nw")
-        x = 11 + 18 + 8
-        c.create_text(x, 18, text="OpenFill", font=f.bold, fill=TEXT, anchor="w")
-        x += f.bold.measure("OpenFill") + 8
-        c.create_image(x, 15, image=ui.dot(color, PANEL), anchor="nw")
-        x += 6 + 8
-        c.create_text(x, 18, text=ui.ellipsize(status, f.small, 236 - 13 - x), font=f.small, fill=DIM, anchor="w")
-        if fraction is not None:
-            c.create_rectangle(1, 33, 1 + round(234 * fraction), 35, outline="", fill=ACCENT)
-        self.pill_text = status
+        self.pill_canvas.create_rectangle(0, 0, 41, 41, outline=LINE, fill=PANEL)
+        self.pill_canvas.create_image(21, 21, image=ui.app_icon(28, PANEL))
+        self._pill_width = 42
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            try:
+                # Keep a key window, but remove the traffic lights from the tiny tile.
+                self.pill.attributes("-stylemask", ("titled", "fullsizecontentview"))
+                self.pill.attributes("-appearance", "dark")
+            except tk.TclError:
+                # Older Aqua needs room for its standard title bar controls.
+                self._pill_width = 100
 
     def _pill_press(self, event) -> None:
         self._pill_grab = (event.x_root, event.y_root, self.pill.winfo_x(), self.pill.winfo_y())
@@ -776,49 +725,29 @@ class Bar:
 
     def _pill_release(self, event) -> None:
         grab, self._pill_grab = self._pill_grab, None
-        if grab is None or (abs(event.x_root - grab[0]) < 4 and abs(event.y_root - grab[1]) < 4):
-            self.expand()  # a click
+        if grab is None:
             return
-        self.pill.update_idletasks()  # a drag: remember where, relative to PhotoCraft
-        right, bottom = self._anchor()
-        self.prefs["pill_off"] = [
-            right - (self.pill.winfo_x() + self.pill.winfo_width()),
-            bottom - (self.pill.winfo_y() + self.pill.winfo_height()),
-        ]
+        if abs(event.x_root - grab[0]) < 4 and abs(event.y_root - grab[1]) < 4:
+            self.toggle_gui()
+            return
+        self.pill.update_idletasks()
+        self._position_joey((self.pill.winfo_x(), self.pill.winfo_y()))
 
     # scrolling -----------------------------------------------------------------------
 
     def _max_body(self) -> int:
-        return max(200, self.root.winfo_screenheight() - HEAD_H - FOOTER_H - 64)
+        return max(200, self.root.winfo_screenheight() - FOOTER_H - 64)
 
     def _body_height(self) -> int:
         return self.inner.winfo_reqheight()
 
     def _target_height(self) -> int:
         body = min(self._body_height(), self._max_body())
-        return HEAD_H + body + FOOTER_H
+        return body + FOOTER_H
 
     def _resize(self) -> None:
-        """Give the window its height in one geometry change, keeping its bottom edge (the
-        corner it opened from at the strip) where it is."""
         self._resize_soon = False
-        h = self._target_height()
-        if getattr(self, "collapsed", True) or not self.root.winfo_viewable():
-            self.root.geometry(f"{W}x{h}")
-            return
-        x, y, cur = self.root.winfo_x(), self.root.winfo_y(), self.root.winfo_height()
-        if self._bottom is None:
-            self._bottom = y + cur
-        limit = self.root.winfo_screenheight() - 56  # above a taskbar
-        bottom = min(self._bottom, limit)
-        # a mode taller than the room above the anchor (Expand on a short screen) starts at the
-        # top of the screen while it is shown; the next one is back on the anchor
-        new_y = max(0, bottom - h)
-        if (cur, y) == (h, new_y):
-            return
-        self._placing = True
-        self.root.geometry(f"{W}x{h}+{x}+{new_y}")
-        self._placing = False
+        self.root.geometry(f"{W}x{self._target_height()}")
 
     def _inner_changed(self) -> None:
         """The body's contents changed size (a job card, a wrapped line, the models list)."""
@@ -859,174 +788,39 @@ class Bar:
 
     # where the windows go -------------------------------------------------------------
 
-    def _anchor(self) -> tuple[int, int]:
-        """The corner OpenFill's windows are placed from: PhotoCraft's bottom right (tied), else
-        the primary monitor's."""
-        if self.tied and self._pc_rect:
-            return self._pc_rect[2], self._pc_rect[3]
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        mx, my, mw, mh = primary_monitor() or (0, 0, sw, sh)
-        return mx + mw, my + mh
-
-    def _default_pill_off(self) -> list[int]:
-        return [360, 52] if self.tied else [40, 70]  # left of PhotoCraft's panels, above its status bar
-
-    def _clamp(self, x: int, y: int, w: int, h: int) -> tuple[int, int]:
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        return max(0, min(x, sw - w)), max(0, min(y, sh - h))
-
-    def _place_pill(self) -> None:
-        right, bottom = self._pill_corner()
-        self._placing = True
-        self.pill.geometry(f"+{right - self.pill.winfo_reqwidth()}+{bottom - self.pill.winfo_reqheight()}")
-        self._placing = False
-
-    def _place_bar(self) -> None:
-        """The full panel opens from the strip: its bottom right where the strip's is."""
-        w, h = W, self._target_height()
-        right, bottom = self._pill_corner()
-        x, y = self._clamp(right - w, bottom - h, w, h)
-        self._bottom = bottom
-        self._placing = True
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
-        self._placing = False
-
-    def _pill_corner(self) -> tuple[int, int]:
-        """The strip's bottom right on screen (where it is, or where it would go)."""
-        self.pill.update_idletasks()
-        w, h = self.pill.winfo_reqwidth(), self.pill.winfo_reqheight()
-        dx, dy = self.prefs.get("pill_off") or self._default_pill_off()
-        right, bottom = self._anchor()
-        x, y = self._clamp(right - dx - w, bottom - dy - h, w, h)
-        return x + w, y + h
-
     def _place(self) -> None:
+        from .canvas_bar import Workspace
+
+        self.canvas_bars = Workspace(self)
         self.tied = False
-        self._pc_rect: tuple[int, int, int, int] | None = None
-        self._placing = False
-        self.root.bind_class(ui.own_tag_name(self.root), "<Configure>", self._moved, add="+")
-        self.root.withdraw()
+        self._pc_rect = None
         self.root.update_idletasks()
         self._tie()
-        if self.prefs.get("collapsed", True):
-            self.collapse()
-        else:
-            self.expand()
+        self.canvas_bars.open()
 
     def _tie(self) -> None:
-        """Tie both windows to PhotoCraft's main window when it can be found (Windows)."""
-        if self.tied or not self.tether.available:
-            return
-        if self.tether.attach(self.root) and self.tether.attach(self.pill):
+        if not self.tied and self.tether.available and self.tether.attach(self.pill):
             self.tied = True
             self._pc_rect = self.tether.rect()
-            for window in (self.root, self.pill):
-                window.attributes("-topmost", False)  # above PhotoCraft only, not every app
+            self.pill.attributes("-topmost", False)
 
     def _follow(self) -> None:
-        """Keep the windows where they belong when PhotoCraft moves or resizes."""
+        """Keep Joey tied to the editor without overriding a deliberate hide."""
         if not self.tether.available:
             return
         if not self.tied:
             self._tie()
             if self.tied:
-                self._place_pill() if self.collapsed else self._place_bar()
+                self._position_joey()
+                if not self.gui_hidden:
+                    self.canvas_bars.open()
             return
         rect = self.tether.rect()
         if rect is None or rect == self._pc_rect:
-            return  # minimized (Windows hides owned windows itself) or unchanged
-        old, self._pc_rect = self._pc_rect, rect
-        if old is None:
             return
-        if self.collapsed:
-            self._place_pill()
-        else:
-            dx, dy = rect[2] - old[2], rect[3] - old[3]
-            if self._bottom is not None:
-                self._bottom += dy
-            self._placing = True
-            self.root.geometry(f"+{self.root.winfo_x() + dx}+{self.root.winfo_y() + dy}")
-            self._placing = False
-
-    def _keep_on_screen(self) -> None:
-        """The panel grows (a job, a view): move it up rather than past the bottom of the screen."""
-        if getattr(self, "collapsed", True) or not self.root.winfo_viewable():
-            return
-        sh = self.root.winfo_screenheight()
-        bottom = self.root.winfo_y() + self.root.winfo_height()
-        limit = sh - 56  # above a taskbar
-        if bottom > limit:
-            self._placing = True
-            self.root.geometry(f"+{self.root.winfo_x()}+{max(0, limit - self.root.winfo_height())}")
-            self._placing = False
-
-    def _moved(self, event) -> None:
-        """The panel may be dragged by its header while open; it opens from the strip again next time."""
-
-    def _dragged(self) -> None:
-        """Dragged by its header: the panel keeps its new bottom edge from now on."""
-        self._bottom = self.root.winfo_y() + self.root.winfo_height()
-
-    def _unmapped(self, event) -> None:
-        """Minimizing the panel folds it back to the strip (not when PhotoCraft hides it)."""
-        if event.widget is self.root and not self.collapsed:
-            self.root.after(10, lambda: self.root.state() == "iconic" and self.collapse())
-
-    def _fade(self, window, start: float, end: float, then=None, steps: int = 5, ms: int = 18) -> None:
-        """Fade a window's opacity from ``start`` to ``end`` (a few frames), then ``then()``."""
-
-        def step(i: int) -> None:
-            try:
-                window.attributes("-alpha", start + (end - start) * i / steps)
-            except tk.TclError:
-                pass
-            if i < steps:
-                window.after(ms, step, i + 1)
-            elif then:
-                then()
-
-        step(1)
-
-    def _reveal(self, window, place) -> None:
-        """Show ``window`` already laid out and in place, then fade it in (no jump, no pop-in)."""
-        try:
-            window.attributes("-alpha", 0.0)
-        except tk.TclError:
-            pass
-        window.deiconify()
-        place()
-        window.update_idletasks()
-        window.update()
-        place()  # Tk may move a window on its first map: put it back while it is still invisible
-        window.lift()
-        self._fade(window, 0.0, 1.0)
-
-    def collapse(self) -> None:
-        if self.collapsed and self.pill.winfo_viewable():
-            return
-        self.model_box.close()
-        was_open = not self.collapsed and self.root.winfo_viewable()
-        self.collapsed = True
-        self.prefs["collapsed"] = True
-
-        def show_strip() -> None:
-            self.root.withdraw()
-            self._reveal(self.pill, self._place_pill)
-
-        if was_open:
-            self._fade(self.root, 1.0, 0.0, show_strip, steps=3)
-        else:
-            show_strip()
-
-    def expand(self) -> None:
-        if not self.collapsed and self.root.winfo_viewable():
-            self.root.lift()
-            return
-        self.collapsed = False
-        self.prefs["collapsed"] = False
-        self._update()  # lay the contents out before it shows
-        self.pill.withdraw()
-        self._reveal(self.root, self._place_bar)
+        self._pc_rect = rect
+        if (self.gui_hidden or self.canvas_waiting) and not self._pill_grab:
+            self._position_joey()
 
     # actions ------------------------------------------------------------------------
 
@@ -1036,6 +830,10 @@ class Bar:
 
     def _drain(self) -> None:
         try:
+            if self.tether.toggle_pressed() is True or (
+                self._aqua_toggle and self._aqua_toggle.poll(self._mac_shortcut)
+            ):
+                self.toggle_gui()
             while True:
                 fn, args = self.calls.get_nowait()
                 fn(*args)
@@ -1044,37 +842,92 @@ class Bar:
         finally:
             self.root.after(30, self._drain)
 
-    def show(self, action: str = "") -> None:
-        """Bring the panel up; a menu action also picks its mode (Remove starts at once)."""
-        self.expand()
-        if action in ("models", "engine", "settings", "generation"):
-            self.select_view("engine" if action == "settings" else action)
-        elif action in GO:
-            self.select_tab(action)
-            self.select_view("edit")
-        if action == "remove":
-            if self.remove_scene == AUTO:
-                self._quick_remove = self.watcher.snapshot().get("selectionKey") or ""
-            else:
-                self.generate()
-        elif action in (gen.KIND, "fill", "txt2img", "expand", "", "panel") and "edit" not in self.sections.collapsed:
-            self.root.focus_force()
-            self.prompt.focus()
-            self.prompt.select_all()
+    def _joey_bounds(self):
+        if self.tied and self._pc_rect:
+            from .canvas_bar import work_area
+            return work_area(self._pc_rect)
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _position_joey(self, point=None):
+        from .canvas_layout import clamp
+
+        bounds = self._joey_bounds()
+        left, top = bounds[:2]
+        if point is None:
+            dx, dy = self._joey_offset
+            point = left + dx, top + dy
+        x, y = clamp(bounds, (self._pill_width, 42), point)
+        self._joey_offset = x - left, y - top
+        self.pill.geometry(f"{self._pill_width}x42+{x}+{y}")
+
+    def _show_joey(self, *, waiting=False):
+        """A small editor can recover automatically. A user hide waits for a click or hotkey."""
+        ws = self.canvas_bars
+        self.model_box.close()
+        self._quick_remove = ""
+        self.gui_hidden, self.canvas_waiting = not waiting, waiting
+        strip = ws.strips.get("operations")
+        point = None
+        if strip and strip.point is not None:
+            x, y = strip.point
+            point = x + 7, y + 6
+        self._position_joey(point)
+        ws.conceal()
+        self.pill.deiconify()
+        self.pill.lift()
+        if self._aqua_toggle and not waiting:
+            self.pill_canvas.focus_set()
+
+    def _dismiss_joey(self):
+        self.gui_hidden = self.canvas_waiting = False
+        self.pill.withdraw()
 
     def hide(self) -> None:
-        self._save_prefs()
-        self.root.withdraw()
-        self.pill.withdraw()
-        self.collapsed = False
-        if not self.prefs.get("told_reopen"):
-            self.prefs["told_reopen"] = True
-            self._save_prefs()
-            ui.message(
-                self.root,
-                "OpenFill keeps running while PhotoCraft is open.\n\n"
-                "To bring it back, use Filter > Plug-ins > OpenFill in PhotoCraft.",
-            )
+        if not self.gui_hidden and not self.canvas_bars.syncing and not self.root.tk.call("grab", "current"):
+            self._show_joey()
+
+    def toggle_gui(self):
+        if self.root.tk.call("grab", "current") or self.canvas_bars.syncing or self._pill_grab:
+            return
+        if self.gui_hidden or self.canvas_waiting or not self.canvas_bars.active:
+            self.show()
+        else:
+            self.hide()
+
+    def _local_release(self, _event):
+        self._local_held = False
+
+    def _local_toggle(self, _event):
+        # Tk handles the companion's own focused windows on platforms without Tether.
+        if not getattr(self, "_local_held", False):
+            self._local_held = True
+            self.toggle_gui()
+        return "break"
+
+    def show(self, action: str = "") -> None:
+        """Show Canvas for the PhotoCraft menu or an explicit companion command."""
+        ws = self.canvas_bars
+        if self.gui_hidden:
+            self._dismiss_joey()
+        if not ws.open():
+            return
+        if action == "txt2img":
+            action = gen.KIND
+        if action in (gen.KIND, "fill", "expand", "select", "remove"):
+            if ws.pending or self.service.busy() or self.service.layers:
+                ws.notice("Finish the current operation before switching tools.")
+                return
+            if not ws.navigate(action):
+                return
+            if action == "remove":
+                if self.remove_scene == AUTO:
+                    self._quick_remove = self.watcher.snapshot().get("selectionKey") or ""
+                else:
+                    ws.invoke("go", None, None)
+        elif action in ("engine", "models", "settings", "generation"):
+            ws.panel(action)
+        else:
+            ws.strips["operations"].window.lift()
 
     def select_view(self, view: str) -> None:
         """Expand and reveal a section reached from a model menu or editor action."""
@@ -1110,8 +963,8 @@ class Bar:
         self.model_label.set("Method" if key == "remove" else "Model")
         self.modes.set("fill" if key in ("expand", "txt2img") else key)
         self.edit_tools.set(key if key in dict(EDIT_TOOLS) else "fill")
-        # Generate takes nothing from the document: no reference images, no edit settings.
-        self.sections.hidden = {"references", "generation"} if key in ("select", gen.KIND) else set()
+        # Generate has its own reference list. Edit settings only apply to edits.
+        self.sections.hidden = {"select": {"references", "generation"}, gen.KIND: {"generation"}}.get(key, set())
         self.sections.apply(self.service.app.settings.panel_layout)
         if key in PLACEHOLDERS:
             self.prompt.set_placeholder(
@@ -1181,6 +1034,17 @@ class Bar:
         button.pack(side="left")
         self._inner_changed()
 
+    def single_result_edit(self, mode: str) -> bool:
+        """LaMa and MAT always produce a single fill, regardless of the batch preference."""
+        return mode == "fill" and self._model() in PROMPT_FREE
+
+    def variation_count(self, mode: str) -> int:
+        """Do not carry a hidden batch size into Remove or Expand.
+
+        Automatic still compares its own repair candidates independently.
+        """
+        return 1 if mode in ("remove", "expand") or self.single_result_edit(mode) else self.variations.get()
+
     def pick_variations(self, n: int) -> None:
         self.variations.set(n)
         self.var_seg.set(n)
@@ -1225,9 +1089,33 @@ class Bar:
 
     def pick_size(self, label: str) -> None:
         self.size_name.set(label)
-        self.size_seg.set(label)
-        _, w, h = next(s for s in CREATE_SIZES if s[0] == label)
-        self.size_px.configure(text=f"{w} x {h} px")
+        self.ratio_box.set(label)
+
+    def creation_size(self, prompt):
+        kind = self.tab.get()
+        facts = self.refresher.get()
+        rows = {r["id"]: r for r in facts.get("rows") or []}
+        shown = {key: rows.get(key, {"name": name}) for name, key in self._model_ids.items() if key != gen.AUTO}
+        count = len(self.references.current_rows()) if kind == gen.KIND else 0
+        return generate_size.resolve(self.service.app_for(kind), self._model(), self.size_name.get(),
+                                     self.megapixels.get(), prompt=prompt, references=count, rows=shown)
+
+    def creation_params(self, prompt):
+        size = self.creation_size(prompt)
+        fields = {"width": size["width"], "height": size["height"]}
+        if self.tab.get() == gen.KIND:
+            fields.update(ratio=self.size_name.get(), megapixels=self.megapixels.get())
+        return fields
+
+    def _size_preview(self):
+        if self.tab.get() not in (gen.KIND, "txt2img") or self.create_rows not in self._shown.get("parts", ()):
+            return
+        try:
+            preview = generate_size.caption(self.creation_size(self.prompt.get().strip()))
+        except ValueError as err:
+            preview = str(err)
+        if self.size_px.cget("text") != preview:
+            self.size_px.configure(text=preview)
 
     def pick_target(self, value: str) -> None:
         self.target.set(value)
@@ -1286,7 +1174,7 @@ class Bar:
 
             threading.Thread(target=self._safe, args=(activate,), daemon=True).start()
 
-    def generate(self) -> None:
+    def generate(self, *, canvas: bool = False) -> None:
         if self.service.busy() or self.go.disabled:
             return
         kind, prompt = self.tab.get(), self.prompt.get().strip()
@@ -1300,9 +1188,12 @@ class Bar:
         no_settings = independent_removal or kind == gen.KIND
         generation_options = {} if no_settings else self.settings_view.generation_options()
         if generation_options is None:
-            self.select_view("generation")
+            self.canvas_bars.panel("generation")
             return
-        body: dict[str, Any] = {"variations": self.variations.get(), "seed": -1, "model": self._model()}
+        # The legacy entry point can supply an explicit Remove count. Canvas
+        # only shows the count for Generate and Edit.
+        count = self.variation_count(kind) if canvas else self.variations.get()
+        body: dict[str, Any] = {"variations": count, "seed": -1, "model": self._model()}
         if generation_options:
             body["generation_settings"] = generation_options
         try:
@@ -1349,9 +1240,11 @@ class Bar:
                 if not prompt:
                     self._say(gen.PROMPT_NEEDED, BAD)
                     return
-                # The size only counts with no image open: the service makes a new image of it.
-                _, w, h = next(s for s in CREATE_SIZES if s[0] == self.size_name.get())
-                body.update(prompt=prompt, negative="", width=w, height=h)
+                body.update(prompt=prompt, negative="")
+                if not self._document_open():
+                    body.update(self.creation_params(prompt))
+                if self.service.reference_rows(gen.KIND):
+                    body["useReferences"] = True
                 current_facts = self.refresher.get()
                 if "source" in current_facts:
                     body["engineSource"] = current_facts["source"]
@@ -1360,10 +1253,9 @@ class Bar:
                 if not prompt:
                     self._say("Describe the image first.", BAD)
                     return
-                _, w, h = next(s for s in CREATE_SIZES if s[0] == self.size_name.get())
-                if self.target.get() == "layer" and self.watcher.snapshot().get("selection"):
-                    w = h = 0  # a layer sized to the selection and placed on it, as in OpenFill for GIMP
-                body.update(prompt=prompt, negative="", width=w, height=h, target=self.target.get())
+                fields = ({"width": 0, "height": 0} if self.target.get() == "layer" and self.watcher.snapshot().get("selection")
+                          else self.creation_params(prompt))
+                body.update(prompt=prompt, negative="", target=self.target.get(), **fields)
                 self.service.start("txt2img", body)
         except Exception as err:  # noqa: BLE001
             self._say(str(err), BAD)
@@ -1452,8 +1344,12 @@ class Bar:
         else:
             self._note = (text, color, self._context_base()[0])
         self._update_context()
-        if text and color == BAD and "edit" in self.sections.collapsed:
-            ui.message(self.root, text, "error")
+        if text and color == BAD:
+            workspace = getattr(self, "canvas_bars", None)
+            if workspace and workspace.active and not self.gui_hidden:
+                workspace.notice(text)
+            elif not workspace and "edit" in self.sections.collapsed:
+                ui.message(self.root, text, "error")
 
     def refresh_model_visibility(self) -> None:
         """Reflect the saved checkbox state immediately, without rescanning the server."""
@@ -1462,6 +1358,12 @@ class Bar:
 
     def _reference_options(self, facts: dict[str, Any]) -> tuple[int, str]:
         model = self._model()
+        if self.tab.get() == gen.KIND:
+            eligible = set(self._model_ids.values()).difference(gen._MAGIC) if model == gen.AUTO else {model}
+            rows = [row for row in facts.get("rows") or [] if row["id"] in eligible]
+            limit = max((row.get("generateReferenceLimit", 0) for row in rows), default=0)
+            syntax = rows[0].get("generateReferenceSyntax", "") if rows and model != gen.AUTO else ""
+            return limit, syntax
         if self.tab.get() == "fill":
             for row in facts.get("rows") or []:
                 if row["id"] == model:
@@ -1475,9 +1377,9 @@ class Bar:
             self.select_view_panel.update_view()
             return
         all_models = facts.get("models") or {}
-        hidden = set(self.service.app.settings.hidden_models)
+        settings = self.service.app.settings
         models = {
-            kind: [(model_id, name) for model_id, name in options if model_id not in hidden]
+            kind: [(model_id, name) for model_id, name in options if model_visible(settings, model_id, tab)]
             for kind, options in all_models.items()
         }
         shown_facts = {**facts, "models": models}
@@ -1490,6 +1392,10 @@ class Bar:
             # The models that start from text, under their own remembered pick (not the active Edit model).
             choices = {name: i for i, name in models.get(gen.CAPABILITY, [])}
             first = gen.default_model(choices.values(), self.prefs.get("generateModel", ""))
+            if gen.offered(choices.values()):
+                choices = {AUTO: gen.AUTO, **choices}
+                if self.prefs.get("generateModel") == gen.AUTO:
+                    first = gen.AUTO
             wanted = next((name for name, i in choices.items() if i == first), "")
         else:
             choices = (
@@ -1538,7 +1444,7 @@ class Bar:
             hint = selection_hint(self.remove_cast.get())  # it promises the shadow look-up only while that is on
             tip = scene["tip"] if scene else hint
             if self.remove_scene == AUTO:
-                if self.collapsed:
+                if self.gui_hidden or self.canvas_waiting:
                     self._advice = {}
                 elif (
                     self.service.app_for(tab).settings.remote_fibo
@@ -1566,7 +1472,9 @@ class Bar:
         count = len(self.references.rows)
         if count:
             label = f"{count} reference image" + ("s" if count != 1 else "")
-            if not limit:
+            if not limit and tab == gen.KIND:
+                label += " · change model or clear references"
+            elif not limit:
                 label += " kept for a compatible model"
             elif count > limit:
                 label += f" attached · this model allows {limit}"
@@ -1578,12 +1486,8 @@ class Bar:
                 self.reference_status.pack(anchor="w", pady=(6, 0))
         elif self.reference_status.winfo_manager():
             self.reference_status.pack_forget()
-        self.go.set(
-            disabled=busy
-            or waiting_for_advice
-            or not names
-            or (bool(limit) and (count > limit or self.references.adding))
-        )
+        blocked_refs = (tab == gen.KIND or bool(limit)) and (count > limit or self.references.adding)
+        self.go.set(disabled=busy or waiting_for_advice or not names or blocked_refs)
 
     def _context_base(self) -> tuple[str, str, str]:
         """(text, colour, icon) for the line under the modes."""
@@ -1657,7 +1561,7 @@ class Bar:
         try:
             self._follow()
             self._update()
-            self._keep_on_screen()
+            self.canvas_bars.sync()
         finally:
             self.root.after(250, self._tick)
 
@@ -1685,23 +1589,20 @@ class Bar:
             self._layout_main()  # an image opened or closed: Generate's Size row comes or goes
         self._update_context()
         self._fill_models()
+        self._size_preview()
         if self._quick_remove:
             if (
-                self.collapsed
+                self.gui_hidden or self.canvas_waiting
                 or self._quick_remove != self.watcher.snapshot().get("selectionKey")
                 or self._advice.get("status") in ("paused", "empty", "unavailable")
             ):
                 self._quick_remove = ""
             elif not self.go.disabled:
                 self._quick_remove = ""
-                self.generate()
-        status = self._engine_status(facts)
-        if self._shown.get("status") != status:
-            self._shown["status"] = status
-            self.status.configure(text=ui.ellipsize(status, self.small, 200))
-            self.status_dot.configure(image=ui.dot(STATUS_COLOR.get(status, DIM), BG))
+                self.generate(canvas=True)
         self._update_setup(facts)
-        hidden = tuple(self.service.app.settings.hidden_models)
+        from .panels import visibility_key
+        hidden = visibility_key(self.service.app.settings)
         if facts.get("rows") is not self._shown.get("rows") or hidden != self._shown.get("hidden"):
             # new facts (a look every few seconds): the models list follows, shown or not
             self._shown["rows"] = facts.get("rows")
@@ -1712,21 +1613,6 @@ class Bar:
         self.cancel_button.set(
             disabled=bool(st.get("committing")), label="Adding result..." if st.get("committing") else "Cancel"
         )
-        if self.collapsed:
-            if st["state"] == "running":
-                kind = "Remove" if (st["title"] or "").startswith(("Remove", "Object")) else None
-                kind = kind or {
-                    gen.KIND: gen.TITLE,
-                    "select": "Select",
-                    "fill": "Edit",
-                    "expand": "Expand",
-                    "txt2img": "Create",
-                }.get(st["kind"], "Working")
-                self._draw_pill(f"{kind}: {int(st['fraction'] * 100)}%", ACCENT, st["fraction"])
-            elif st["state"] == "done" and st["variations"]:
-                self.expand()  # pick a variation
-            else:
-                self._draw_pill(status, STATUS_COLOR.get(status, DIM), None)
         self._update_job(st)
         self._layout_footer()
         if st["state"] != self._last_state and st["state"] in ("done", "error"):
@@ -1989,7 +1875,7 @@ class Bar:
             ui.tip(cell, ui.tip_of(self.thumbs))
             self.thumb_cells.append(cell)
 
-    def run(self, alive) -> None:
+    def run(self, alive, *, editor_pid=None) -> None:
         """Tk's loop until ``alive()`` turns false (PhotoCraft closed)."""
 
         def check() -> None:
@@ -2000,7 +1886,26 @@ class Bar:
             self.root.after(1000, check)
 
         self.root.after(1000, check)
-        self.root.mainloop()
+        if sys.platform == "darwin":
+            from . import mac_menu
+            from .mac_shortcut import MacShortcut
+
+            try:
+                self.mac_menu = mac_menu.install(self)
+            except tk.TclError:
+                pass  # Standard Tk menus are optional on older Aqua installations.
+            try:
+                self._mac_shortcut = MacShortcut(editor_pid)
+            except (AttributeError, OSError):
+                pass  # The local Tk binding and Joey remain available.
+        self.tether.start_shortcut()
+        try:
+            self.root.mainloop()
+        finally:
+            self.tether.close_shortcut()
+            if self._mac_shortcut:
+                self._mac_shortcut.close()
+                self._mac_shortcut = None
         self._save_prefs()
 
 

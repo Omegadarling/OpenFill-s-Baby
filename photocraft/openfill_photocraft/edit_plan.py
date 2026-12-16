@@ -13,8 +13,9 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from itertools import pairwise
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter
 
 from openfill.remote_models import (
     DEV_HERETIC_ID,
@@ -50,13 +51,95 @@ ORDERS = {
     "object": ("fibo", "qwen", "h3"),
     "look": ("qwen", "fibo", "h3"),
 }
-# An instruction that asks for something that is not in the picture yet.
-_NEW_OBJECT = re.compile(
-    r"\b(add|insert|place|put|replace|swap|substitute)\b|\b(turn|change|convert|transform|make)\b.*\binto\b", re.IGNORECASE
-)
 # Lettering goes to Qwen even when the instruction says "replace": it is the only family that spelled the words.
 _LETTERING = re.compile(r"\b(text|word|words|lettering|letters|caption|headline|title|says|spell|spelling|write|written)\b|[\"“”]",
                         re.IGNORECASE)
+# Keep decisions inside one clause. In particular, a later "into" must not make an earlier colour change a swap.
+_CLAUSE = re.compile(r"[,;.!?\n…]+|\b(?:but|then)\b")
+_WORD = re.compile(r"\w+(?:[-']\w+)*")
+_ADD = {"add", "insert", "place", "put"}
+_SWAP = {"replace", "swap", "substitute"}
+_CHANGE = {"turn", "change", "convert", "transform", "make"}
+_NEGATIVE = {"no", "not", "never", "nothing", "without", "avoid", "except", "dont", "cannot"}
+_ARTICLE = {"a", "an", "some", "two", "three", "several"}
+_ATTRIBUTE = {
+    "color",
+    "colour",
+    "hue",
+    "tone",
+    "shade",
+    "tint",
+    "texture",
+    "material",
+    "lighting",
+    "finish",
+    "style",
+    "pattern",
+    "design",
+    "appearance",
+    "surface",
+    "fabric",
+    "look",
+    "brightness",
+    "contrast",
+    "size",
+    "shape",
+    "font",
+    "logo",
+}
+_LOOK = (
+    _ATTRIBUTE
+    | set(ImageColor.colormap)
+    | {
+        "colors",
+        "colours",
+        "shades",
+        "stripes",
+        "checks",
+        "spots",
+        "dots",
+        "ones",
+        "one",
+        "version",
+        "copy",
+        "paint",
+        "coat-of-paint",
+        "sketch",
+        "watercolor",
+        "watercolour",
+        "painting",
+        "drawing",
+        "illustration",
+        "photograph",
+        "photo",
+        "render",
+        "cartoon",
+        "image",
+        "portrait",
+        "scene",
+        "background",
+        "golden",
+        "bronze",
+        "cream",
+        "auburn",
+        "amber",
+        "burgundy",
+        "taupe",
+        "wood",
+        "metal",
+        "brass",
+        "steel",
+        "marble",
+        "glass",
+        "leather",
+        "cotton",
+        "silk",
+        "velvet",
+        "canvas",
+    }
+)
+_QUOTED = re.compile(r"(?:^|[\s(\[])['‘«「『]|\b(?:reads?|reading|saying|slogan|inscription)\b", re.IGNORECASE)
+_SIGN = re.compile(r"\b[A-Z]{2,}\s+(?:to|with|for)\s+[A-Z]{2,}\b")
 TIP = ("Automatic makes edits with the models that rated best together for this kind of edit, and FIBO in both its modes. "
        "Keep the best one.")
 # Room for the edit. An object selection hugs the object, and Auto-feather then fades the edit in over the
@@ -86,13 +169,135 @@ def short_label(model: str, name: str = "") -> str:
     return SHORT.get(model) or name or model
 
 
-def kind(prompt: str, share: float) -> str:
-    """"whole" for the whole picture, "object" when the instruction asks for a new object, else "look"."""
+def _affirmative(clause: str) -> list[str]:
+    """Stop before a forbidden action, even when it follows a positive one in the same clause."""
+    words = _WORD.findall(clause)
+    for i, word in enumerate(words):
+        if word in _NEGATIVE or word.endswith("n't") or words[i : i + 2] in (["instead", "of"], ["rather", "than"]):
+            return words[:i]
+    return words
+
+
+def _different(source: list[str], target: list[str]) -> bool:
+    """Reject attributes and objects that are merely restated with different modifiers."""
+    if not target or _ATTRIBUTE.intersection(source):
+        return False
+    head = target[-1]
+    # "A drinking glass" and "an orange" are objects. Glass and orange alone often describe appearance.
+    noun = (head == "glass" and target[0] == "a") or (
+        len(target) == 2
+        and target[0] in ("a", "an")
+        and head in {"orange", "lime", "tomato", "plum", "olive", "salmon"}
+    )
+    if head in _LOOK and not noun:
+        return False
+    if any(before in _ATTRIBUTE and after == "of" for before, after in pairwise(target)):
+        return False
+    for word in source:
+        short, long = (head, word) if len(head) < len(word) else (word, head)
+        if long in (short, short + "s", short + "es") or (short.endswith("y") and long == short[:-1] + "ies"):
+            return False
+    return True
+
+
+def _intent(prompt: str, share: float) -> str:
+    """Rank an inferred replacement separately from giving it a larger selection. "Change X to Y" is ambiguous:
+    "to a green rug" can be a recolour, "to a porcelain vase" a new object. Never change the actual instruction."""
     if share >= WHOLE:
         return "whole"
-    if _LETTERING.search(prompt):
+    # A long brief with many instructions is a poor basis for expanding a mask or rewriting "here".
+    if len(prompt) > 2048 or _LETTERING.search(prompt):
         return "look"
-    return "object" if _NEW_OBJECT.search(prompt) else "look"
+    # Only the words before an inscription can introduce a new object. Keep
+    # "add a sign reading ..." distinct from "the sign reads 'ADD A MUG'".
+    quoted = _QUOTED.search(prompt)
+    command = (prompt[:quoted.start()] if quoted else prompt).casefold().replace("’", "'")
+    # A comma after the negation is often emphasis, not a new instruction.
+    # "Don't change the sky, replace the boat" still has two separate clauses.
+    if re.search(r"\b(?:\w+n't|not|never|avoid|without|no)\s*[,;]|\b(?:anything|everything|all)\s+but\b", command):
+        return "look"
+    for clause in _CLAUSE.split(command):
+        words = _affirmative(clause)
+        for pos, verb in enumerate(words):
+            if verb in _ADD:
+                if verb == "place" and pos and words[pos - 1] in {"in", "its", "the", "a"}:
+                    continue  # keep the original object in place
+                if pos + 1 == len(words) or _ATTRIBUTE.intersection(words[pos + 1 : pos + 3]):
+                    return "look"
+                return "add"
+            if verb not in _SWAP and verb not in _CHANGE and verb != "give":
+                continue
+            if _QUOTED.search(prompt) or _SIGN.search(prompt):
+                return "look"
+            # A preposition separates the selected object from its replacement. "Give the dog a scarf"
+            # has an article instead, following the recipient. Like "add ... to", this keeps the subject.
+            rest = words[pos + 1 :]
+            # "Make it brighter and replace the bike with a car" contains another
+            # affirmative command. Do not borrow its preposition or hide the replacement.
+            if verb in _CHANGE and any(a == "and" and b in _SWAP for a, b in pairwise(rest)):
+                continue
+            links = _ARTICLE if verb == "give" else ({"with", "for", "to"} if verb in _SWAP else {"into", "to"})
+            split = next((n for n, word in enumerate(rest) if word in links and (n or verb != "give")), None)
+            if split is None:
+                return "swap" if verb in _SWAP else "look"
+            source = rest[:split]
+            target = rest[split:] if verb == "give" else rest[split + 1 :]
+            # Stop at a modifier: the rug in "a green rug with white dots" is still the rug.
+            end = next(
+                (
+                    n
+                    for n, word in enumerate(target)
+                    if word
+                    in {
+                        "with",
+                        "on",
+                        "in",
+                        "around",
+                        "at",
+                        "under",
+                        "keeping",
+                        "while",
+                        "beside",
+                        "against",
+                        "keep",
+                        "leave",
+                        "preserve",
+                        "which",
+                        "wearing",
+                        "holding",
+                    }
+                    or (n > 0 and word == "that")
+                    or target[n : n + 2] == ["made", "of"]
+                    or (
+                        word == "and"
+                        and n + 1 < len(target)
+                        and target[n + 1] in {"make", "give", "change", "turn", "add", "paint", "color", "colour"}
+                    )
+                ),
+                len(target),
+            )
+            target = target[:end]
+            if target[-1:] == ["and"]:
+                target.pop()
+            if not _different(source, target):
+                return "look"
+            if verb == "give":
+                return "attach"
+            if verb in _SWAP or rest[split] == "into":
+                return "swap"
+            # An article or a plural noun is stronger evidence of a new object than a bare adjective.
+            head = target[-1]
+            plural = head.endswith("s") and not head.endswith(("ss", "ous", "us", "is"))
+            if source and (target[0] in _ARTICLE or plural):
+                return "retarget"
+            return "look"
+    return "look"
+
+
+def kind(prompt: str, share: float) -> str:
+    """ "whole" for the whole picture, "object" when the instruction asks for a new object, else "look"."""
+    intent = _intent(prompt, share)
+    return intent if intent in ("whole", "look") else "object"
 
 
 # FIBO Edit Turbo's two modes. A blind panel rated FIBO Turbo on 21 of the edits in all four combinations of mode and
@@ -101,7 +306,6 @@ def kind(prompt: str, share: float) -> str:
 # Replace on 12 looks); Replace draws a different object, or one added in an empty spot drawn as a box (4.0 against 3.0 on
 # 9). Something added onto the selected subject (glasses on a face, a bandana on a dog) keeps the subject: Preserve.
 # Until then Automatic ran FIBO in whatever mode was saved, so one mode was wrong for half of all edits.
-_SWAPPED = re.compile(r"\b(replace|swap|substitute)\b|\b(turn|change|convert|transform|make)\b.*\binto\b", re.IGNORECASE)
 BOX = 0.98   # a selection filling this much of its bounding box was drawn as a box: an empty spot, "here"
 # What every Automatic edit runs with, whatever is saved: the settings the ratings were made with.
 SETTINGS = {"auto_feather": True, "auto_feather_percent": 10.0, "fibo_boundary_match": True, "fibo_boundary_strength": 25.0,
@@ -193,31 +397,38 @@ def drawn_box(selection) -> bool:
     """True for a selection drawn as a box (a marquee), not picked as an object."""
     if selection is None:
         return False
-    solid = _solid(selection)
+    tail = selection.getbbox()
+    if not tail:
+        return False
+    patch = selection.crop(tail) if _small(selection, tail) else selection
+    if patch.getextrema()[0] >= 128:
+        return True
+    solid = _solid(patch)
     box = solid.getbbox()
     if box is None:
         return False
-    return solid.histogram()[255] >= BOX * (box[2] - box[0]) * (box[3] - box[1])
+    return solid.histogram()[255] >= BOX * _area(box)
+
+
+def _shape(intent: str, selection) -> str:
+    if intent in ("whole", "swap"):
+        return intent
+    return "spot" if intent == "add" and drawn_box(selection) else "look"
 
 
 def shape(prompt: str, share: float, selection=None) -> str:
-    """What the edit does to the selected thing, for its room and for FIBO's mode: "whole" for the whole picture, "swap"
-    when a different object takes its place, "spot" when something is added in an empty box, else "look" (the selected
-    thing stays, with a new look or something added onto it)."""
-    found = kind(prompt, share)
-    if found != "object":
-        return found
-    if _SWAPPED.search(prompt):
-        return "swap"
-    return "spot" if drawn_box(selection) else "look"
+    """How much room to give the edit. Only an explicit swap gets the hull. A likely replacement ("change X to Y")
+    keeps the original look mask, including its holes, even when FIBO Replace runs first."""
+    return _shape(_intent(prompt, share), selection)
 
 
 def plan(prompt: str, share: float, available, selection=None) -> list[Step]:
-    """Automatic's edits in the order they are shown, with the settings each runs with. FIBO runs in the mode that suits
-    the edit, and, as a third result, in the other: which one an edit needs cannot be read from its words (a t-shirt made
-    a hoodie kept its shape best in Preserve, tulips made sunflowers in Replace). Something added "here" in a drawn box
-    gets FIBO Replace, Qwen told where the box is, and FIBO Replace with another seed (see TIGHT and _HERE)."""
-    found = shape(prompt, share, selection)
+    """Automatic's edits in display order. When a change could need either FIBO mode, put both up front:
+    a t-shirt made a hoodie kept its shape best in Preserve, tulips made sunflowers in Replace. Other selected
+    edits alternate families. Something added "here" in a drawn box gets FIBO Replace, Qwen told where the
+    box is, and FIBO Replace with another seed (see TIGHT and _HERE)."""
+    intent = _intent(prompt, share)
+    found = _shape(intent, selection)
     spot = found == "spot" and _into_spot(prompt)
     fibo_model = next((model for model in FAMILIES["fibo"] if model in available), None)
     if spot and fibo_model is not None:
@@ -229,7 +440,8 @@ def plan(prompt: str, share: float, available, selection=None) -> list[Step]:
             result.append(Step(qwen, short_label(qwen), dict(SETTINGS, context_padding=TIGHT), prompt=told(prompt)))
         result.append(Step(fibo_model, SPOT_SECOND, replace, seed=OTHER_SEED))
         return result
-    mode, other = ("replace", "preserve") if found in ("swap", "spot") else ("preserve", "replace")
+    replace_first = found in ("swap", "spot") or intent == "retarget"
+    mode, other = ("replace", "preserve") if replace_first else ("preserve", "replace")
     result = []
     for model in steps(prompt, share, available):
         if model in FAMILIES["fibo"]:   # named by its mode, as the other mode is shown beside it
@@ -240,7 +452,10 @@ def plan(prompt: str, share: float, available, selection=None) -> list[Step]:
             result.append(Step(model, short_label(model), dict(SETTINGS)))
     fibo = next((step for step in result if step.model in FAMILIES["fibo"]), None)
     if fibo is not None and found != "whole":
-        result.append(Step(fibo.model, MODES[other][1], dict(SETTINGS, **MODES[other][0])))
+        # For ambiguous changes both FIBO modes have rescued the other in the ratings. Keep both up front,
+        # sharing one model load, and still make the other family's edit.
+        position = 1 if intent == "retarget" else len(result)
+        result.insert(position, Step(fibo.model, MODES[other][1], dict(SETTINGS, **MODES[other][0])))
     return result
 
 
@@ -339,10 +554,30 @@ def _hull(stretches) -> list[tuple[int, int]]:
     return outline if len(outline) >= 3 else []
 
 
-def _box(mask: Image.Image) -> tuple[int, int, int, int]:
+def _area(box) -> int:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def _small(mask: Image.Image, box) -> bool:
+    """Crop sparse mattes before thresholding. On a large selection the copy costs more than it saves."""
+    return _area(box) * 2 < mask.width * mask.height
+
+
+def _bounds(mask: Image.Image, level: int, tail):
+    """Absolute box at this level. The nonzero tail contains every pixel that can pass either threshold."""
+    if tail is None or not _small(mask, tail):
+        return _solid(mask, level).getbbox()
+    box = _solid(mask.crop(tail), level).getbbox()
+    if box is None:
+        return None
+    x, y = tail[:2]
+    return box[0] + x, box[1] + y, box[2] + x, box[3] + y
+
+
+def _box(mask: Image.Image, tail=None) -> tuple[int, int, int, int]:
     """The box of ``mask`` the copy is made of: where it is at LOW or more (weak parts that stick out of the
     half-strength box belong on the copy too), grown by PAD."""
-    box = _solid(mask, LOW).getbbox()
+    box = _bounds(mask, LOW, tail)
     pad = max(2, round(max(box[2] - box[0], box[3] - box[1]) * PAD))
     return max(0, box[0] - pad), max(0, box[1] - pad), min(mask.width, box[2] + pad), min(mask.height, box[3] + pad)
 
@@ -359,11 +594,12 @@ def _middle(hole: Image.Image) -> Image.Image:
     return middle
 
 
-def _surroundings(chosen: Image.Image, box: tuple[int, int, int, int]) -> bool:
+def _surroundings(selection: Image.Image, box: tuple[int, int, int, int]) -> bool:
     """True for a selection that is the picture around something (an inverted subject, a sky, a wall) rather
     than an object. Growing it, or a hull over it, would take in what the artist left out."""
-    edges = (box[0] <= 0) + (box[1] <= 0) + (box[2] >= chosen.width) + (box[3] >= chosen.height)
-    return edges >= 3 or chosen.histogram()[255] > SURROUNDINGS * chosen.width * chosen.height
+    edges = (box[0] <= 0) + (box[1] <= 0) + (box[2] >= selection.width) + (box[3] >= selection.height)
+    limit = SURROUNDINGS * selection.width * selection.height
+    return edges >= 3 or (_area(box) > limit and sum(selection.histogram()[128:]) > limit)
 
 
 def _firm(matte: Image.Image, swap: bool):
@@ -462,7 +698,8 @@ def _firm(matte: Image.Image, swap: bool):
     return lift, shape, hulls, longest, gaps, placed(body, 1)
 
 
-def _grown(matte: Image.Image, lift: Image.Image, reach: int, fence: Image.Image | None, body: Image.Image) -> Image.Image:
+def _grown(matte: Image.Image, lift: Image.Image, reach: int, fence: Image.Image | None, body: Image.Image,
+           *, hull: bool = False) -> Image.Image:
     """``matte`` with ``lift`` at full strength and both grown by ``reach``, kept out of ``fence``. Weak matte
     grows only within reach of ``body`` and ``lift``: farther out it is a neighbour's (the cable by a mug), and
     growing it spread the edit along the neighbour.
@@ -486,11 +723,37 @@ def _grown(matte: Image.Image, lift: Image.Image, reach: int, fence: Image.Image
     weak = ImageChops.multiply(matte.point(lambda value: value if value >= LOW else 0), near)   # a faint halo stays as it was
     grown = _dilate(weak, reach)
     if lift.getbbox() is not None:
-        grown = ImageChops.lighter(grown, ImageChops.lighter(lift, _dilate(lift, half).filter(ImageFilter.BoxBlur(half))))
+        ramp = _dilate(lift, half).filter(ImageFilter.BoxBlur(half))
+        if hull and half >= 5:
+            # Auto-feather will soften this synthetic border again. Keep the inner half at full strength
+            # for projecting details of the replacement. Doubling leaves zeros untouched, and an 11-pixel
+            # or wider ramp still has at least five pixels of transition. The artist's matte is separate.
+            ramp = ImageChops.add(ramp, ramp)
+        grown = ImageChops.lighter(grown, ImageChops.lighter(lift, ramp))
     if fence is not None:
         guard = ImageChops.lighter(fence, _dilate(fence, half).filter(ImageFilter.BoxBlur(half)))
         grown = ImageChops.darker(grown, ImageChops.invert(guard))
     return ImageChops.lighter(matte, grown)
+
+
+def _reach(count: int, edge: int, percent: float) -> int:
+    return min(REACH, max(1, round(count * percent / (100 - percent) / max(1, edge))))
+
+
+def _roomy_box(size, box, percent: float) -> Image.Image | None:
+    """Exact fast path for a hard rectangle without holes. The ordinary square dilation grows each exposed
+    side equally. A side against the canvas contributes no pixels to the one-pixel inner edge."""
+    width, height = size
+    left, top, right, bottom = box
+    inner_width = max(0, right - left - (left > 0) - (right < width))
+    inner_height = max(0, bottom - top - (top > 0) - (bottom < height))
+    reach = _reach(_area(box), _area(box) - inner_width * inner_height, percent)
+    grown = max(0, left - reach), max(0, top - reach), min(width, right + reach), min(height, bottom + reach)
+    if _area(grown) * 255 >= WHOLE * 255 * width * height:
+        return None
+    widened = Image.new("L", size)
+    widened.paste(255, grown)
+    return widened
 
 
 def roomy(selection: Image.Image, kind: str, feather_percent: float) -> tuple[Image.Image | None, bool]:
@@ -504,18 +767,23 @@ def roomy(selection: Image.Image, kind: str, feather_percent: float) -> tuple[Im
     something is left as it is, and nothing grows into a hole the growth cannot close."""
     from .local_removal import _dilate
 
-    chosen = _solid(selection)
-    box = chosen.getbbox()
-    if kind == "whole" or box is None or _surroundings(chosen, box):
-        return None, False
     swap = kind in ("swap", "object")
     feather = 0 < feather_percent < 100
-    if not swap and not feather:
+    if kind == "whole" or (not swap and not feather):
         return None, False
+    tail = selection.getbbox()
+    if tail is None:
+        return None, False
+    box = _bounds(selection, 128, tail)
+    if box is None or _surroundings(selection, box):
+        return None, False
+    # drawn_box permits slight imperfections. This shortcut requires every pixel to be fully selected.
+    if not swap and box == tail and selection.crop(box).getextrema()[0] == 255:
+        return _roomy_box(selection.size, box, feather_percent), False
     # Work on the part of the picture the selection, its room and its growth can reach: fast on a large picture.
     # The margin comes from the box the copy is made of, as the ring does: it is measured on a part that may
     # reach past the half-strength box (a weak arm joined to it), and was cut straight at the crop's edge.
-    tail, work = selection.getbbox(), _box(selection)
+    work = _box(selection, tail)
     margin = round(max(work[2] - work[0], work[3] - work[1]) * ROOM) + REACH + 4
     area = (max(0, tail[0] - margin), max(0, tail[1] - margin),
             min(selection.width, tail[2] + margin), min(selection.height, tail[3] + margin))
@@ -536,19 +804,22 @@ def roomy(selection: Image.Image, kind: str, feather_percent: float) -> tuple[Im
     if feather:
         count = region.histogram()[255]
         edge = ImageChops.subtract(region, ImageChops.invert(_dilate(ImageChops.invert(region), 1))).histogram()[255]
-        reach = min(REACH, max(1, round(count * feather_percent / (100 - feather_percent) / max(1, edge))))
+        reach = _reach(count, edge, feather_percent)
     fence = None
     if gaps is not None:
         # A hole the growth closes is a gap in the matte; one it cannot close was left out and stays out.
         left = ImageChops.subtract(gaps, _dilate(shape, ring + reach))
         if left.getbbox() is not None:
             fence = ImageChops.darker(_dilate(left, ring + reach), gaps)
-    fitted = _grown(matte, lift, reach, fence, body)
+    fitted = _grown(matte, lift, reach, fence, body, hull=bool(ring))
     if ImageChops.difference(fitted, matte).getbbox() is None:
+        return None, False
+    # Outside area even the faintest part of the original matte was zero. Only a near-canvas crop can
+    # become a whole-picture selection, and its exact mass is the mass of the fitted crop alone.
+    limit = WHOLE * 255 * selection.width * selection.height
+    if _area(area) * 255 >= limit and sum(level * count for level, count in enumerate(fitted.histogram())) >= limit:
         return None, False
     widened = selection.copy()
     widened.paste(fitted, area[:2])
-    if sum(level * count for level, count in enumerate(widened.histogram())) >= WHOLE * 255 * widened.width * widened.height:
-        return None, False   # the plan was made for a selection, not for the whole picture
     return widened, room
 

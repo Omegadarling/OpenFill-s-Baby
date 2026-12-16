@@ -236,7 +236,8 @@ class PlanTests(unittest.TestCase):
         have = EVERYTHING | {IDEOGRAM46_INT8_ID}
         self.assertEqual(removal_plan.steps(0.005, have), removal_plan.steps(0.005, EVERYTHING))
         self.assertEqual(removal_plan.results(0.005, have), removal_plan.RESULTS)
-        for share in (0.005, 0.03, 0.4):
+        self.assertEqual(removal_plan.steps(0.005, have, 3), removal_plan._table_steps(0.005, EVERYTHING))
+        for share in (0.03, 0.4):
             self.assertEqual(removal_plan.steps(share, EVERYTHING), removal_plan._table_steps(share, EVERYTHING))
             self.assertEqual(removal_plan.results(share, EVERYTHING), removal_plan.RESULTS)
         self.assertEqual(removal_plan.extra_note(EVERYTHING), "")

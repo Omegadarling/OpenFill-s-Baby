@@ -17,7 +17,7 @@
 </table>
 
 **Select an object, refine its outline, then edit or remove it.**<br>
-<sub>Current 0.20.3 browser UI, captured November 15, 2026 with saved example data. Click an image for full size. <a href="docs/screenshots/README.md#photocraft-0203">Screenshot details and credits</a>.</sub>
+<sub>Archived 0.20.3 browser view, captured November 15, 2026 with saved example data. Click an image for full size. <a href="docs/screenshots/README.md#photocraft-0203">Screenshot details and credits</a>.</sub>
 
 </div>
 
@@ -25,7 +25,7 @@
 
 ## What this fork adds
 
-- **Generate from a description.** The **Generate** mode makes a picture from a prompt alone with the models on your ComfyUI server (FLUX 3 Image Klein, Qwen Image 2.1, MiniMax H3 Image, FIBO 2.0, MOSS Image, Ideogram 4.6 Dev) or the managed engine's SD 1.5 and SDXL models. It becomes a new layer the size of the canvas, a layer masked by your selection, or a new image when none is open. [Generate](photocraft/README.md#generate-a-picture).
+- **Generate from a prompt or reference images.** Choose a new image or a layer in the open document. Set the aspect ratio and megapixels for a new image and preview the dimensions supported by the model. [Generate](photocraft/README.md#generate-a-picture).
 - **Select by click, box, or description.** WeVisOne-VL finds an object's outline. Replace, add to, or subtract from the selection, then refine it with PhotoCraft's own tools. **Show selection overlay** refreshes the mask in the preview. Drag the **Grow selection** slider or type an exact **1–500 px** amount; each Grow is one Undo step and works without ComfyUI. With **With its attached parts**, a selection also takes what the object holds or is attached to (a wheel, skis, a leash, a kite's string). [Selection setup](photocraft/README.md#select-an-object).
 - **Remove without a prompt.** Select the object and a small background margin; with **With its shadow and reflection**, OpenFill finds the object's own shadow and reflection and removes them too. Under **Kind of removal → Automatic**, OpenFill makes two repairs with the methods rated best for a selection of that size (RORem, FLUX 3 Image Klein, Qwen Lightning, LaMa), adds Local's repair on plain surroundings, adds Ideogram 4.6 Dev's repair from 1% of the picture where the server has that model, and runs with the settings those ratings were made with. Without those methods it prefers **MiniMax H3 Image**, or reads the surrounding colors, edges and texture and suggests an available method. Choose a scene or override **Method** yourself. Local background repair works offline; compatible servers can also offer LaMa, RORem, Qwen Lightning and FIBO Dev. Choose **1–5 variations** and compare the repairs on the canvas. [Removal guide](photocraft/README.md#remove-an-object).
 - **Edit** with MiniMax H3 Image, MOSS AnyPaint, full Qwen Image 2.1 BF16, four-step Qwen Image 2.1 Lightning v2 RL, and compatible FIBO 2.0 Edit Turbo and Dev NVFP4 checkpoints on an existing ComfyUI server. MiniMax H3 Image and MOSS AnyPaint also appear as methods in **Remove** when their models are available. **Automatic** in Edit's Model menu makes two or three edits with the models that rated best together for that kind of edit, so you keep the better one without knowing which model suits it. [Automatic Edit](photocraft/README.md#automatic-edit).
@@ -34,7 +34,8 @@
 - **Outpaint a grown canvas.** Grow the canvas in PhotoCraft, select the new empty area and run Edit: the picture is carried on into it at its own resolution, as many results as Variations says. FIBO's results alternate between a wide and a close view of the picture.
 - **Automatic feathering** softens the mask inward so an edit blends into the original along the selection edge.
 - **FIBO 2.0 context controls** give the model either the full image or an adjustable crop around the selection. The selection still controls where the edit appears. Optional boundary color matching helps blend it into the original.
-- **One rearrangeable panel.** Expand or collapse sections for editing, references, models, engine settings, and generation. Drag the section grips to reorder them. OpenFill remembers your layout and which models you show in the dropdown. Generation changes apply to the next accepted job and are saved for later.
+- **Movable Canvas controls.** Drag the toolbars into place. Click Joey or press **Ctrl+Alt+O** (**Control+Option+O** on macOS) to hide or restore them. Choose which models to show globally or for each mode.
+- **Optional cloud services.** Cloud routing starts off. Sending images and masks requires a separate opt-in. [Provider setup and costs](photocraft/README.md#optional-cloud-services-for-automatic).
 - **Compare more variations.** Click **Generate** again in Image Edit or Fill on the same document to add to the choices already shown. **Keep**, **Keep all**, and **Discard** sit below the thumbnails.
 - **Find and remember your engines.** **Find servers** discovers running ComfyUI servers; **Add server** saves an HTTP(S) address or trusted SSH alias. All modes share one engine by default. Enable **Multi-engine** to give Generate, Select, Edit and Remove their own servers. [Engine setup](photocraft/README.md#find-or-add-a-comfyui-server).
 
@@ -43,20 +44,20 @@
 <table>
 <tr><th>Reference-guided Edit</th><th>Engine assignments</th></tr>
 <tr>
-<td valign="top"><a href="docs/screenshots/photocraft-edit-0.20.3.png"><img src="docs/screenshots/photocraft-edit-0.20.3.png" width="350" alt="Current Edit panel with a labeled teapot reference, saved Qwen Lightning result, and Keep, Keep all and Discard controls."></a></td>
-<td valign="top"><a href="docs/screenshots/photocraft-engine-0.20.3.png"><img src="docs/screenshots/photocraft-engine-0.20.3.png" width="350" alt="Current Engine panel with Find servers, Add server, and separate Select, Edit and Remove assignments under Multi-engine."></a></td>
+<td valign="top"><a href="docs/screenshots/photocraft-edit-0.20.3.png"><img src="docs/screenshots/photocraft-edit-0.20.3.png" width="350" alt="Archived Edit panel with a labeled teapot reference, saved Qwen Lightning result, and Keep, Keep all and Discard controls."></a></td>
+<td valign="top"><a href="docs/screenshots/photocraft-engine-0.20.3.png"><img src="docs/screenshots/photocraft-engine-0.20.3.png" width="350" alt="Archived Engine panel with Find servers, Add server, and separate Select, Edit and Remove assignments under Multi-engine."></a></td>
 </tr>
 <tr><td>The document is image 1; attachments follow in order. This example replays a saved Qwen Lightning edit using <a href="https://huggingface.co/lightx2v/Qwen-Image-2.1-Lightning-v2-RL#multi-reference-generation-1">LightX2V demo inputs</a>.</td><td>Example server names and assignments. Models and GPU work stay on the server selected for the tool.</td></tr>
 </table>
 
-Both the native panel beside PhotoCraft and the browser view provide Generate, Select, Edit, Remove, references, model visibility, engine routing and generation settings. Collapse or reorder sections to suit your workspace.
+Use the movable Canvas toolbars in PhotoCraft or open the browser view. Both provide Generate, Select, Edit, Remove, references, model visibility, engine routing and generation settings.
 
 <details>
 <summary>Watch the reference-edit walkthrough</summary>
 
 <img src="docs/screenshots/photocraft-demo.gif" width="720" alt="Earlier screenshot walkthrough of a saved Qwen Lightning reference edit, review controls, and panel layout settings.">
 
-This earlier walkthrough shows the reference workflow. The screenshots above show the current 0.20.3 controls.
+This earlier walkthrough shows the reference workflow. The screenshots above show the browser view in 0.20.3.
 
 </details>
 

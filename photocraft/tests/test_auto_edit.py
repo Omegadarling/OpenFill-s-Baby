@@ -8,7 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -281,6 +281,8 @@ class AutomaticTests(unittest.TestCase):
         self.assertEqual((image.pending, image.pending_group), (layers, "Generative Fill"))
         self.assertEqual(svc.calls, [(QWEN21_LIGHTNING_ID, 1), (TURBO_ID, 1), (TURBO_ID, 1)])
         self.assertEqual((svc.state.stage, svc.state.stage_word), ((0, 1), "Edit"))
+        self.assertIsNotNone(svc.state.candidate_at)
+        self.assertEqual(svc.state.preview_mime, "image/png")
         self.assertEqual(svc.state.notices, [])
         self.assertAlmostEqual(svc._edit_share, 41 * 41 / (SIZE[0] * SIZE[1]), places=4)
 
@@ -330,8 +332,8 @@ class AutomaticTests(unittest.TestCase):
         _image, layers = self.run_auto(svc, "Add a potted cactus here.")
         self.assertEqual([layer.label for layer in layers], ["FIBO Replace", "Qwen", "FIBO Replace 2"])
         self.assertEqual(svc.asked, [(TURBO_ID, "Add a potted cactus here.", 7),
-                                     (QWEN21_LIGHTNING_ID, "Add a potted cactus in the middle of the picture.", 7),
-                                     (TURBO_ID, "Add a potted cactus here.", 7 + edit_plan.OTHER_SEED)])
+                                     (TURBO_ID, "Add a potted cactus here.", 7 + edit_plan.OTHER_SEED),
+                                     (QWEN21_LIGHTNING_ID, "Add a potted cactus in the middle of the picture.", 7)])
 
     def test_a_random_seed_stays_random_for_the_second_fibo_replace(self):
         # The panel sends -1 for an empty Seed field (index.html seedOf; any negative is random). -1 + OTHER_SEED was the
@@ -344,7 +346,7 @@ class AutomaticTests(unittest.TestCase):
             layers = svc._edit_auto(image, svc.app, "Add a potted cactus here.", "", 1.0, seed, 1)
             self.assertEqual([layer.label for layer in layers], ["FIBO Replace", "Qwen", "FIBO Replace 2"])
             self.assertEqual([asked_seed for _m, _p, asked_seed in svc.asked], [seed, seed, seed])
-            self.assertEqual(len({seed_or_random(svc.asked[2][2]) for _ in range(5)}), 5)   # a fresh one on each run
+            self.assertEqual(len({seed_or_random(svc.asked[1][2]) for _ in range(5)}), 5)   # a fresh one on each run
 
     def test_an_object_added_onto_a_picked_subject_keeps_both_fibo_modes(self):
         blob = Image.new("L", SIZE)
@@ -373,6 +375,119 @@ class AutomaticTests(unittest.TestCase):
         svc = service(self.profile, {QWEN21_LIGHTNING_ID: RuntimeError("first"), TURBO_ID: RuntimeError("second")})
         with self.assertRaisesRegex(RuntimeError, "first"):
             self.run_auto(svc)
+
+    def test_failure_of_the_deferred_model_returns_the_other_steps_full_share(self):
+        for prompt in ("Replace the bicycle with a sports car.", "Add a potted cactus here."):
+            for seed in (7, -1):
+                with self.subTest(prompt=prompt, seed=seed):
+                    svc = service(self.profile, {QWEN21_LIGHTNING_ID: RuntimeError("unavailable"), TURBO_ID: "blue"})
+                    image = PCImage(svc.bridge, "picture.png", 0)
+                    layers = svc._edit_auto(image, svc.app, prompt, "", None, seed, 1)
+                    self.assertEqual([model for model, _ in svc.calls],
+                                     [TURBO_ID, TURBO_ID, QWEN21_LIGHTNING_ID, TURBO_ID])
+                    self.assertEqual(len(layers), 3)
+                    self.assertEqual(layers, image.pending)
+                    self.assertEqual([layer.visible for layer in layers], [True, False, False])
+                    seeds = [s for model, _, s in svc.asked if model == TURBO_ID]
+                    self.assertEqual(seeds[-1], seeds[1] + 1 if seed >= 0 else seed)
+                    self.assertIn("Qwen could not make an edit", " ".join(svc.state.notices))
+
+    def test_space_for_letters_is_only_applied_to_unconstrained_automatic_edits(self):
+        for allowed, negative, fits in ((True, "", True), (False, "", False), (True, "do not fill gaps", False)):
+            svc = service(self.profile, {QWEN21_LIGHTNING_ID: "red", TURBO_ID: "blue"})
+            image = PCImage(svc.bridge, "picture.png", 0)
+            original = svc.bridge.chosen.copy()
+            line = selection((64, 80, 180, 120))
+            with patch("openfill_photocraft.word_line.space_for_letters", return_value=line) as helper:
+                svc._edit_auto(image, svc.app, "Change the word CAMP to PARK.", negative, None, 7, 1,
+                               local_alternative=allowed)
+            self.assertEqual(helper.called, fits)
+            self.assertEqual(svc.bridge.chosen, original)
+            self.assertEqual(image.widened.getpixel((72, 95)) > 128, fits)
+            self.assertEqual("between the selected letters" in " ".join(svc.state.notices), fits)
+
+    def test_local_color_keeps_original_selection_and_follows_all_the_normal_choices(self):
+        for allowed, negative, extra in ((True, "", 1), (False, "", 0), (True, "no changes to sleeves", 0)):
+            svc = service(self.profile, {QWEN21_LIGHTNING_ID: "red", TURBO_ID: "blue"})
+            image = PCImage(svc.bridge, "picture.png", 0)
+            local = Mock(label="Local color")
+            with patch("openfill_photocraft.recolor.make_layer", return_value=local) as offer:
+                layers = svc._edit_auto(image, svc.app, "Make the shirt green.", negative, None, 7, 1,
+                                        local_alternative=allowed)
+            self.assertEqual(offer.call_count, extra)
+            self.assertEqual(len(layers), 3 + extra)
+            self.assertEqual(image.pending, layers)
+            if extra:
+                self.assertIs(offer.call_args.args[1], svc.bridge.chosen)
+                self.assertIs(layers[-1], local)
+                self.assertIn(local, image.layers)
+                self.assertFalse(local.visible)
+
+    def test_local_paint_preview_keeps_rendered_variants_and_respects_custom_jobs(self):
+        for strength, count, early in ((None, 1, True), (1.0, 1, True), (0.4, 1, False), (None, 2, False)):
+            svc = service(self.profile, {QWEN21_LIGHTNING_ID: "red", TURBO_ID: "blue"})
+            image = PCImage(svc.bridge, "picture.png", 0)
+            local = PCLayer(None, "Generative Fill", Rect(100, 80, 41, 41),
+                            Image.new("RGBA", (41, 41), "green").tobytes(), visible=False,
+                            mask_kind="pixels", mask=bytes([255]) * (41 * 41), label="Local color")
+            snapshots = []
+            render = svc.app.generative_fill
+
+            def observe(*args, local=local, snapshots=snapshots, state=svc.state, render=render, **kw):
+                self.assertNotIn(local, args[0].layers)
+                snapshots.append(state.preview_rect)
+                return render(*args, **kw)
+
+            svc.app.generative_fill = observe
+            with patch("openfill_photocraft.recolor.make_layer", return_value=local):
+                layers = svc._edit_auto(image, svc.app, "Change the black bag to green.", "", strength, 7, count)
+            self.assertEqual(len(snapshots), 3)
+            self.assertEqual(snapshots[0] == (100, 80, 41, 41), early)
+            self.assertIs(layers[-1], local)
+            self.assertEqual([layer.visible for layer in layers], [True, False, False, False])
+
+    def test_local_two_color_correction_can_lead_after_checking_the_render(self):
+        svc = service(self.profile, {QWEN21_LIGHTNING_ID: "blue", TURBO_ID: "red"})
+        render = svc.app.generative_fill
+
+        def pixels(*args, **kw):
+            layers = render(*args, **kw)
+            for layer in layers:
+                layer.mask_kind = "pixels"
+                layer.mask = svc.bridge.chosen.tobytes()
+            return layers
+
+        svc.app.generative_fill = pixels
+        origin = Rect(100, 80, 41, 41)
+        paint = Image.new("RGBA", origin.size, (27, 138, 56))
+        paint.paste((26, 86, 189), (0, 0, 20, 41))
+        local = PCLayer(None, "Generative Fill", origin, paint.tobytes(), visible=False,
+                        mask_kind="pixels", mask=bytes([255]) * (41 * 41), label="Local color")
+        with patch("openfill_photocraft.recolor.make_layer", return_value=local):
+            image, layers = self.run_auto(svc, "Change the red on the sneaker to blue and the yellow to green.")
+        self.assertTrue(layers[0] is local)
+        self.assertEqual([layer.visible for layer in layers], [True, False, False, False])
+        self.assertEqual(image.pending, layers)
+
+    def test_matched_word_is_shown_early_but_never_used_as_a_model_input(self):
+        svc = service(self.profile, {QWEN21_LIGHTNING_ID: "red", TURBO_ID: "blue"})
+        first = PCLayer(None, "Generative Fill", Rect(4, 4, 20, 10), Image.new("RGBA", (20, 10), "gold").tobytes(),
+                        visible=False, label="Local text")
+        original = svc.app.generative_fill
+        previews = []
+
+        def record(*args, **kwargs):
+            previews.append((svc.state.preview_seq, svc.state.preview_rect))
+            self.assertNotIn(first, args[0].layers)
+            return original(*args, **kwargs)
+
+        svc.app.generative_fill = record
+        with patch("openfill_photocraft.local_text.make_layer", return_value=first):
+            image, layers = self.run_auto(svc, "Change the word WINTER to SPRING.")
+        self.assertEqual(previews, [(1, (4, 4, 20, 10))] * 3)
+        self.assertEqual(len(layers), 4)
+        self.assertIs(image.pending[0], first)
+        self.assertEqual([layer.visible for layer in layers], [True, False, False, False])
 
     def test_nothing_selected_is_reported_at_once(self):
         svc = service(self.profile, {QWEN21_LIGHTNING_ID: NothingSelected("select first"), TURBO_ID: "blue"},

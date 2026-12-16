@@ -14,7 +14,7 @@ from openfill.supervisor import read_json, write_json
 
 from .bridge import PCImage
 from .control import ControlError
-from .selection_advice import document_key
+from .selection_advice import document_key, remember_area
 from .wevisone import DEFAULT_QUERY, NothingFound, WeVisOne
 
 STALE = "The document or selection changed. Use the updated preview and try again."
@@ -404,6 +404,17 @@ class Selection:
         if params.get("operation") == "subtract" and not doc.get("hasSelection"):
             raise ValueError("Make a selection before subtracting from it.")
 
+    def remember_import(self, index, doc, mask):
+        """Only cache the mask for the single new selection step, never a later stroke."""
+        try:
+            updated = self.bridge.client.run("document.inspect", document=index)
+        except ControlError:
+            return  # The import itself already succeeded.
+        if (updated.get("revision") == doc.get("revision", 0) + 1 and updated.get("hasSelection")
+                and all(updated.get(field) == doc.get(field) for field in ("name", "width", "height", "activeLayer"))):
+            self.matte_key, self.matte = key_for(index, updated), mask
+            remember_area(self.bridge, index, updated, mask)
+
     def run(self, app, params, progress, cancel, begin_commit):
         self.validate(params)
         key, action = params["key"], params["action"]
@@ -472,9 +483,7 @@ class Selection:
                 combine = ImageChops.lighter if operation == "add" else ImageChops.subtract
                 known_mask = combine(self.matte, mask)
             if known_mask is not None:
-                updated = client.run("document.inspect", document=index)
-                if updated.get("revision") == doc.get("revision", 0) + 1:
-                    self.matte_key, self.matte = key_for(index, updated), known_mask
+                self.remember_import(index, doc, known_mask)
         finally:
             self.bridge._close(scratch)
         message = {

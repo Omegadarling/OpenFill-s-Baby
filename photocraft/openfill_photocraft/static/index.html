@@ -5,6 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenFill for PhotoCraft</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,__JOEY_PNG__">
 <style>
 :root{--bg:#1e1f22;--panel:#2b2d31;--line:#3a3c42;--seg:#45474e;--text:#e8e8ea;--dim:#9a9ba2;--accent:#4a8ef0;--bad:#e5534b;--ok:#3fb950;--warn:#e8a33d;--font:'Segoe UI','Noto Sans',sans-serif}
 *{box-sizing:border-box}
@@ -12,6 +13,9 @@ html,body{margin:0;background:var(--bg);color:var(--text);font:400 13px/18px var
 body::-webkit-scrollbar,*::-webkit-scrollbar{display:none}
 *{scrollbar-width:none}
 #app{max-width:480px;min-height:100vh;display:flex;flex-direction:column}
+#workspace{display:flex;flex-direction:column;flex:1}
+#toggle-interface{margin-left:-5px}
+#toggle-interface:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 [hidden]{display:none!important}
 svg{display:block;flex:none}
 button{font:inherit;color:inherit}
@@ -60,7 +64,10 @@ textarea:focus,input:focus,.select select:focus{border-color:var(--accent)}
 #select-radius::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#ececec;border:1px solid #282828;box-shadow:0 1px 1px #0006}
 #select-radius:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
 #select-px{width:46px;padding:0 4px;text-align:center}
-#select-px[aria-invalid=true]{border-color:var(--bad)}
+#select-px[aria-invalid=true],#size-mp[aria-invalid=true]{border-color:var(--bad)}
+#size-px{font-variant-numeric:tabular-nums}
+#size-guide{text-wrap:balance}
+#size-fields:has(#size-mp[aria-invalid=true]) #size-px{color:var(--bad)}
 .under{text-align:center;margin:-4px 0 0 96px}
 .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -69,6 +76,11 @@ textarea:focus,input:focus,.select select:focus{border-color:var(--accent)}
 #body-engine .field>select:focus-visible,.check input:focus-visible+.box{outline:2px solid var(--accent);outline-offset:1px}
 .btn{height:32px;padding:0 12px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);white-space:nowrap;cursor:pointer;flex:none}
 .btn:hover{background:var(--seg)}
+.cloud-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.cloud-row .check{margin-right:auto}
+#cloud-list .small{margin-left:26px;overflow-wrap:anywhere}
+#cloud-key{width:min(360px,90vw);padding:16px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+#cloud-key::backdrop{background:#0009}
 .btn.accent{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 .btn.flex{flex:1;min-width:0}
 .btn:disabled{background:transparent;color:var(--dim);cursor:default}
@@ -125,11 +137,15 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .panel-section.drag-over{border-color:var(--accent)}
 .section-body{padding:12px}
 .reference-row{display:flex;gap:6px;align-items:center}
+#reference-count{margin-left:4px;color:var(--dim);font-weight:400}
 .reference-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reference-dropzone{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 10px;border:1px dashed var(--line);border-radius:4px}
 .reference-dropzone.file-over{border-color:var(--accent);background:var(--panel)}
-.model-visible{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:4px}
-.model-visible input{accent-color:var(--accent)}
+.model-scope,.model-modes{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+.model-scope select{font:inherit;font-size:12px;border:1px solid var(--line);border-radius:4px;padding:4px 6px;color:var(--text);background:var(--panel);color-scheme:dark}
+.model-visible{font-size:12px;color:var(--text);display:flex;align-items:center;gap:4px;min-height:26px;cursor:pointer}
+.model-visible input{accent-color:var(--accent);margin:0}
+.model-scope select:focus-visible,.model-visible input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #tool-actions{position:sticky;bottom:0;background:var(--bg);z-index:1}
 </style>
 </head>
@@ -137,12 +153,17 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <div id="app">
 <header>
   <div class="left" id="head-tools">
-    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><rect width="18" height="18" rx="3.6" fill="#4a8ef0"/><polygon points="9,2.52 10.44,7.56 15.48,9 10.44,10.44 9,15.48 7.56,10.44 2.52,9 7.56,7.56" fill="#fff"/><polygon points="13.68,3.24 14.31,4.05 15.84,4.68 14.31,5.31 13.68,6.12 13.05,5.31 11.52,4.68 13.05,4.05" fill="#fff"/></svg>
+    <button type="button" id="toggle-interface" class="icon-btn" aria-controls="workspace"
+            aria-expanded="true" aria-keyshortcuts="Control+Alt+O" aria-label="Hide OpenFill controls"
+            title="Hide OpenFill controls (Ctrl+Alt+O)">
+      <img width="18" height="18" alt="" draggable="false" src="data:image/png;base64,__JOEY_PNG__">
+    </button>
     <span class="name">OpenFill</span>
     <span class="status" data-tip="status"><span class="dot" id="dot"></span><span id="status">Checking...</span></span>
   </div>
 </header>
 
+<div id="workspace">
 <main id="panel-sections" class="content">
   <section class="panel-section" data-panel="edit">
     <div class="section-head">
@@ -186,8 +207,37 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     </div>
     <textarea id="prompt" aria-label="Prompt" rows="3" data-tip="prompt"></textarea>
     <div class="stack" id="create-box" hidden>
-      <div class="row" data-tip="size"><label>Size</label><div class="seg s12" id="sizes"><button data-w="1024" data-h="1024" class="on">Square</button><button data-w="1216" data-h="832">Landscape</button><button data-w="832" data-h="1216">Portrait</button></div></div>
-      <div class="small under" id="size-px">1024 x 1024 px</div>
+      <div class="stack" id="size-fields" data-tip="size">
+        <div class="grid2">
+          <div class="field">
+            <label for="size-ratio" class="label">Aspect ratio</label>
+            <div class="select">
+              <select id="size-ratio" aria-describedby="size-px size-guide">
+                <option value="1:1">1:1 · Square</option>
+                <optgroup label="Landscape">
+                  <option>5:4</option><option>4:3</option><option>3:2</option><option>16:10</option>
+                  <option>16:9</option><option>2:1</option><option>21:9</option><option>2.39:1</option>
+                  <option>3:1</option><option>4:1</option>
+                </optgroup>
+                <optgroup label="Portrait">
+                  <option>4:5</option><option>3:4</option><option>2:3</option><option>10:16</option>
+                  <option>9:16</option><option>1:2</option><option>9:21</option><option>1:2.39</option>
+                  <option>1:3</option><option>1:4</option>
+                </optgroup>
+              </select>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9a9ba2" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </div>
+          </div>
+          <div class="field">
+            <label for="size-mp" class="label">Megapixels</label>
+            <input id="size-mp" type="text" inputmode="decimal" value="1" aria-describedby="size-px size-guide">
+          </div>
+        </div>
+        <div role="status">
+          <div id="size-px"></div>
+          <div class="small" id="size-guide"></div>
+        </div>
+      </div>
       <div class="row" id="target-row"><label>Result as</label><div class="seg s12" id="targets"><button data-target="image" class="on" data-tip="target.image">New image</button><button data-target="layer" data-tip="target.layer">Layer in this image</button></div></div>
     </div>
     <div class="stack" id="model-options">
@@ -203,12 +253,13 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   </section>
   <section class="panel-section" data-panel="references">
     <div class="section-head">
-      <button type="button" class="section-toggle" data-tip="section" aria-controls="body-references" aria-expanded="true">Reference Images</button>
+      <button type="button" class="section-toggle" data-tip="section" aria-controls="body-references" aria-expanded="true">Reference Images<span id="reference-count"></span></button>
       <button type="button" class="grip" draggable="true" aria-label="Reorder Reference Images" title="Drag to reorder, or use the Up and Down arrows">⠿</button>
     </div>
     <div id="body-references" class="section-body stack">
       <div id="reference-help" class="small"></div>
       <div id="reference-list" class="stack"></div>
+      <button type="button" class="btn" id="clear-references" hidden>Clear references</button>
       <div class="reference-dropzone" id="reference-dropzone" role="group" aria-label="Add reference images" data-tip="refs.add">
         <span class="small">Drop image files here</span>
         <button class="btn" id="add-references">Browse…</button>
@@ -224,7 +275,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
     </div>
     <div id="body-models" class="section-body stack" hidden>
     <div class="stack" id="sec-models" style="gap:12px">
-      <div class="small">Uncheck a model to hide it from the dropdown.</div>
+      <div class="small">Global uses one visibility setting in every supported mode. Choose Per mode to show the model only where you need it.</div>
       <div class="small" id="hw" data-tip="models.hardware">Looking...</div>
       <div class="note" id="mnote" hidden></div>
       <div class="stack" style="gap:6px" id="inst-box"><div class="label">Installed</div><div class="list" id="installed"></div></div>
@@ -240,6 +291,22 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       <button type="button" class="grip" draggable="true" aria-label="Reorder Engine" title="Drag to reorder, or use the Up and Down arrows">⠿</button>
     </div>
     <div id="body-engine" class="section-body stack" hidden>
+    <div id="cloud" class="stack">
+      <div class="cloud-row">
+        <label class="check"><input type="checkbox" id="cloud-enabled" disabled><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span><span>Cloud services</span></label>
+        <button type="button" class="btn" id="cloud-setup" aria-controls="cloud-options" aria-expanded="false">Set up…</button>
+      </div>
+      <div class="small" id="cloud-status" role="status"></div>
+      <div class="small">Automatic may send prompts to enabled providers. API fees may apply.</div>
+      <div class="stack" id="cloud-options" hidden>
+        <div class="small">Automatic considers cloud services for one result with default settings. Select, manual choices, custom seeds and references stay local. Anthropic helps choose a method using text only. OpenRouter can advise or render. Other providers render images.</div>
+        <label class="check"><input type="checkbox" id="cloud-images" disabled><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg></span><span>Allow sending the image and mask</span></label>
+        <div class="small">For eligible edits, removals and outpainting, the provider may see the entire picture.</div>
+        <div class="stack" id="cloud-list"></div>
+        <div class="small" id="cloud-storage"></div>
+      </div>
+      <div class="divider"></div>
+    </div>
     <div class="stack">
       <div style="display:flex;gap:8px"><button class="btn" id="find-servers" data-tip="servers.find">Find servers</button><button class="btn" id="add-server" data-tip="servers.add">Add server</button></div>
       <div class="note dim" id="server-note" role="status" hidden></div>
@@ -326,6 +393,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <div class="spacer"></div>
 <div class="foot small">Browser view: the same tools when the panel cannot open a window. Expand uses pixel margins here instead of the drag editor.</div>
 </div>
+</div>
 <script>
 const KEY = new URLSearchParams(location.search).get("key") || "";
 const H = {"Content-Type":"application/json","X-OpenFill-Key":KEY};
@@ -366,7 +434,7 @@ function tipSelects(){const c=TIPS.controls,s=$("model");
   $("go").title=c["go."+mode]||""}
 get("/api/tips").then(t=>{TIPS=t;applyTips();tipSelects()}).catch(()=>{});
 document.addEventListener("change",e=>{if(e.target.tagName==="SELECT")tipSelects()});
-let mode="fill", doc=null, sel=null, models=[], activeId="", lastSeq=-1, busy=false, lastPick=-1, note=null, pc={}, comfy=true, variations=1, target="image", size=[1024,1024], removal="", variationSet=null, remoteFibo=false, backendSource="";
+let mode="fill", doc=null, sel=null, models=[], activeId="", lastSeq=-1, busy=false, lastPick=-1, note=null, pc={}, comfy=true, variations=1, target="image", removal="", variationSet=null, remoteFibo=false, backendSource="";
 // Generate keeps its own model: the artist's pick this session, else the engine's default (never the Edit model).
 let generateId="", generateDefault="", generateNone=null;  // generateNone: the setup card's [title, text] for this engine
 
@@ -542,8 +610,101 @@ for(const [name,id] of Object.entries(OPTION_BOXES))$(id).onchange=async()=>{
   finally{optionSaves--;optionsSavedAt=stateSequence}
 };
 $("vars").onclick=e=>{const b=e.target.closest("button");if(b){segPick($("vars"),b);variations=+b.textContent}};
-$("sizes").onclick=e=>{const b=e.target.closest("button");if(b){segPick($("sizes"),b);size=[+b.dataset.w,+b.dataset.h];$("size-px").textContent=`${size[0]} x ${size[1]} px`}};
-$("targets").onclick=e=>{const b=e.target.closest("button");if(b){segPick($("targets"),b);target=b.dataset.target}};
+$("targets").onclick=e=>{const b=e.target.closest("button");if(b){segPick($("targets"),b);target=b.dataset.target;sizeRow()}};
+
+// The server uses the same per-model sizing rules for previews and jobs. Share one
+// request between polling, typing and Submit, and ignore obsolete replies.
+let sizePreview = null;
+function needsSize() {
+  return mode === "generate" ? !doc : mode === "txt2img" && !(target === "layer" && sel);
+}
+function sizeInputs() {
+  const model = $("model").value;
+  if (!needsSize() || !model || model === "__manage" || referenceBlocked()) return null;
+  return {
+    kind: mode, model, engineSource: backendSource,
+    prompt: model === "openfill-auto-generate" ? $("prompt").value.trim() : "",
+    referenceCount: mode === "generate" ? referenceLists.generate.rows.length : 0,
+    ratio: $("size-ratio").value, megapixels: $("size-mp").value.trim().replace(",", ".")
+  };
+}
+function showSize(text, guide = "", invalid = false) {
+  $("size-px").textContent = text;
+  $("size-guide").textContent = guide;
+  $("size-mp").setAttribute("aria-invalid", String(invalid));
+}
+async function requestSize(preview) {
+  try {
+    const result = await post("/api/generate/size", preview.inputs);
+    if (preview !== sizePreview) return;
+    const {width, height, megapixels, step, minMP, maxMP, model} = result;
+    const mp = n => Number(n.toFixed(2));
+    const limits = minMP === maxMP ? mp(maxMP) + " MP" : mp(minMP) + "–" + mp(maxMP) + " MP";
+    showSize(`${width} × ${height} px · ${mp(megapixels)} MP`,
+             `${model} · ${limits} · Multiples of ${step} px`);
+    return result;
+  } catch (e) {
+    if (preview === sizePreview) {
+      preview.job = null; // A click can retry a failed lookup, without polling on every tick.
+      showSize(e.message, "Change the size or model, or try again.");
+    }
+  }
+}
+function updateSize(submit = false) {
+  const inputs = sizeInputs();
+  const key = JSON.stringify([inputs, $("model").dataset.key]);
+  if (sizePreview?.key !== key) {
+    clearTimeout(sizePreview?.timer);
+    sizePreview = {key, inputs};
+    if (!inputs) {
+      showSize("");
+    } else if (!/^(?:\d+\.?\d*|\.\d+)$/.test(inputs.megapixels) ||
+               !(+inputs.megapixels > 0 && Number.isFinite(+inputs.megapixels))) {
+      showSize("Enter a positive megapixel value, such as 1.5.", "", true);
+    } else {
+      showSize("Calculating dimensions…");
+      const preview = sizePreview;
+      preview.load = () => preview.job ||= requestSize(preview);
+      preview.timer = setTimeout(preview.load, 150);
+    }
+  }
+  if (submit && sizePreview.load) {
+    clearTimeout(sizePreview.timer);
+    sizePreview.load();
+  }
+  return sizePreview;
+}
+$("size-ratio").onchange = $("size-mp").oninput = $("prompt").oninput = () => updateSize();
+$("size-mp").onkeydown = e => {
+  if (e.key === "Enter") { e.preventDefault(); $("go").click(); }
+};
+async function startCreation(prompt, model) {
+  const kind = mode, generate = kind === "generate";
+  const body = {prompt, negative: "", width: 0, height: 0, variations, seed: -1, model};
+  if (generate) {
+    body.engineSource = backendSource;
+    if (referenceLists.generate.rows.length) body.useReferences = true;
+  } else body.target = target;
+  if (!needsSize()) return start(kind, body);
+
+  const preview = updateSize(true);
+  if (!preview.job || preview.submitting) return;
+  preview.submitting = true;
+  try {
+    const result = await preview.job;
+    if (!result || busy || preview !== updateSize() || body.variations !== variations ||
+        prompt !== $("prompt").value.trim() || (!generate && body.target !== target)) return;
+    body.width = result.width;
+    body.height = result.height;
+    if (generate) {
+      body.ratio = preview.inputs.ratio;
+      body.megapixels = preview.inputs.megapixels;
+    }
+    await start(kind, body);
+  } finally {
+    preview.submitting = false;
+  }
+}
 const TEXTURE_REMOVAL = "photocraft-texture";
 const H3_IMAGE_ID = "remote-minimax-h3-image";
 const AUTO_EDIT = "openfill-auto-edit";  // Edit's Automatic (openfill_photocraft/edit_plan.py)
@@ -617,14 +778,20 @@ function setMode(m){if(remoteFibo&&["expand","txt2img"].includes(m))m="fill";con
   segPick($("modes"),$("modes").querySelector(`[data-mode="${edit?"fill":m}"]`));
   segPick($("edit-tools"),$("edit-tools").querySelector(`[data-tool="${m}"]`));
   $("edit-tools").hidden=remoteFibo||!edit;$("select-box").hidden=!selecting;$("model-options").hidden=selecting;
-  // Generate takes nothing from the document: no reference images and no edit settings, as in the native panel.
-  for(const id of ["references","generation"])document.querySelector(`[data-panel="${id}"]`).hidden=selecting||m==="generate";
+  document.querySelector('[data-panel="generation"]').hidden=selecting||m==="generate";
+  document.querySelector('[data-panel="references"]').hidden=!["fill","generate"].includes(m);
+  if(changed){void loadReferences(true);drawReferences()}
   if(m!=="remove")quickRemove="";
   const label=m==="remove"?"Method":"Model";$("model").closest(".row").querySelector("label").textContent=label;$("model").setAttribute("aria-label",label);
   $("remove-scene-row").hidden=m!=="remove";$("remove-text").hidden=m!=="remove";$("remove-cast-row").hidden=m!=="remove";$("expand-box").hidden=m!=="expand";sizeRow();$("prompt").hidden=m==="remove"||selecting;
   tipSelects();$("advanced").hidden=remoteFibo||m!=="fill";$("prompt").placeholder=remoteFibo&&m!=="generate"?"Qwen and FIBO: describe the change. SDXL and MOSS AnyPaint: describe what should appear in the selection. Select All to edit the whole image.":PH[m]||"";$("go").textContent=GO[m];fillSelect();context();if(m==="expand")presets();if(selecting)selectPreview()}
 // Create's size row; Generate shows it (without "Result as") only while no image is open, when a new image is made.
-function sizeRow(){$("create-box").hidden=!(mode==="txt2img"||(mode==="generate"&&!doc));$("target-row").hidden=mode!=="txt2img"}
+function sizeRow() {
+  $("create-box").hidden = !(mode === "txt2img" || (mode === "generate" && !doc));
+  $("target-row").hidden = mode !== "txt2img";
+  $("size-fields").hidden = !needsSize();
+  updateSize();
+}
 const sections = new Map([...document.querySelectorAll("[data-panel]")].map(el => [el.dataset.panel, el]));
 let layout = {order: [...sections.keys()], collapsed: ["models", "engine", "generation"]};
 let layoutRevision = 0, layoutQueue = Promise.resolve(), dragged = null;
@@ -707,61 +874,127 @@ for (const [id, node] of sections) {
   };
 }
 
-let referenceRows = [], attaching = false;
+// A late response, an open file chooser or a multi-file drop belongs to the mode that started it.
+const referenceLists = {
+  fill: {rows: [], revision: 0, ready: false, pending: false, message: ""},
+  generate: {rows: [], revision: 0, ready: false, pending: false, message: ""},
+};
 const chosenModel = () => models.find(row => row.id === $("model").value);
-const referenceLimit = () => mode === "fill" ? chosenModel()?.max_references || 0 : 0;
+function referenceLimit() {
+  if (mode === "fill") return chosenModel()?.max_references || 0;
+  if (mode !== "generate") return 0;
+  if ($("model").value === "openfill-auto-generate") {
+    return Math.max(0, ...usable().filter(row => canGenerate(row) && !row.id.endsWith("-magic"))
+      .map(row => row.generateReferenceLimit || 0));
+  }
+  return chosenModel()?.generateReferenceLimit || 0;
+}
+function referenceBlocked() {
+  const state = referenceLists[mode];
+  if (!state) return false;
+  if (state.pending || !state.ready) return true;
+  const limit = referenceLimit();
+  return (mode === "generate" || limit > 0) && state.rows.length > limit;
+}
 function referenceNote(message) {
   const note = $("reference-note");
   note.textContent = message;
   note.hidden = !message;
   note.className = "note bad";
 }
-async function changeReferences(path, body) {
+async function changeReferences(path, bodies) {
+  const key = mode, state = referenceLists[key];
+  if (!state || state.pending || !state.ready) return;
+  state.pending = true;
+  state.message = "";
+  ++state.revision;
+  drawReferences();
   try {
-    referenceRows = await post(path, body);
-    referenceNote("");
-    drawReferences();
+    for (const body of bodies) {
+      const params = body instanceof File ? {name: body.name, data: await fileData(body)} : body;
+      state.rows = await post(path, key === "generate" ? {...params, mode:key} : params);
+    }
   } catch (e) {
-    referenceNote(e.message);
-    await loadReferences();
+    state.message = e.message;
+    state.ready = false;
+  } finally {
+    state.pending = false;
+    if (mode === key) {
+      drawReferences();
+      if (!state.ready) void loadReferences();
+    }
   }
 }
-async function loadReferences() {
-  if (attaching) return;
+async function loadReferences(refresh = false) {
+  const key = mode, state = referenceLists[key];
+  if (!state || state.pending) return;
+  if (refresh) state.ready = false;
+  else if (state.loading) return;
+  const revision = ++state.revision;
+  state.loading = revision;
   try {
-    const rows = await get("/api/references");
-    if (!attaching && Array.isArray(rows) && JSON.stringify(rows) !== JSON.stringify(referenceRows)) {
-      referenceRows = rows;
-      drawReferences();
+    const rows = await get("/api/references" + (key === "generate" ? "?mode=generate" : ""));
+    if (!Array.isArray(rows)) throw new Error("Invalid reference list.");
+    if (state.revision !== revision) return;
+    if (!state.ready || JSON.stringify(rows) !== JSON.stringify(state.rows)) {
+      state.rows = rows;
+      state.ready = true;
+      if (mode === key) drawReferences();
     }
-  } catch (_) {}
+  } catch (_) {
+    if (state.revision === revision && mode === key && !state.ready)
+      referenceNote("Could not check attached images. Retrying…");
+  } finally {
+    if (state.loading === revision) state.loading = 0;
+  }
 }
 function moveReference(index, shift) {
-  const ids = referenceRows.map(row => row.id);
+  const ids = referenceLists[mode].rows.map(row => row.id);
   const other = index + shift;
   [ids[index], ids[other]] = [ids[other], ids[index]];
-  changeReferences("/api/references/order", {ids});
+  changeReferences("/api/references/order", [{ids}]);
 }
 function drawReferences() {
-  const limit = referenceLimit();
-  const syntax = chosenModel()?.reference_syntax || "";
-  $("reference-help").textContent = limit
-    ? "The target is " + syntax.replace("N", "1") + ". Attached files start at " + syntax.replace("N", "2") + " in the order shown."
-    : "Choose a reference-capable edit model. Attached files are kept for this session.";
-  $("add-references").disabled = attaching || !limit || referenceRows.length >= limit;
+  const state = referenceLists[mode];
+  if (!state) return;
+  const limit = referenceLimit(), generating = mode === "generate";
+  const referenceRows = state.rows, count = referenceRows.length;
+  const attaching = state.pending || !state.ready;
+  const syntax = (generating ? chosenModel()?.generateReferenceSyntax : chosenModel()?.reference_syntax) || "Image N";
+  const label = number => syntax.replace("N", String(number));
+  let help = generating
+    ? "Generate uses its own references. " + (chosenModel()?.generateReferenceSyntax
+      ? "Start with " + label(1) + " in the prompt." : "Describe them in the order shown.")
+    : "The target is " + label(1) + ". Attached files start at " + label(2) + ".";
+  if (!limit) help = "Choose a model that supports references in " + (generating ? "Generate." : "Edit.");
+  if (state.pending) help = "Updating references…";
+  else if (!state.ready) help = "Checking references…";
+  const incompatible = count > limit && !attaching;
+  const warning = incompatible ? (generating || limit
+    ? "Change models or remove references before running."
+    : "This edit will ignore the attached images.") : "";
+  referenceNote(state.message || warning);
+  $("reference-count").textContent = count || limit ? " · " + count + (limit ? " of " + limit : "") + (incompatible ? " · Check model" : "") : "";
+  $("reference-help").textContent = help;
+  $("reference-dropzone").hidden = !limit;
+  $("add-references").disabled = attaching || count >= limit;
+  $("clear-references").hidden = count < 2;
+  $("clear-references").disabled = attaching;
+  $("go").disabled = busy || !$("model").value || referenceBlocked();
+  if (generating) updateSize();
   const list = $("reference-list");
   list.replaceChildren(...referenceRows.map((reference, index) => {
     const row = document.createElement("div");
     row.className = "reference-row";
     const name = document.createElement("span");
     name.className = "reference-name";
-    name.textContent = (syntax ? syntax.replace("N", String(index+2)) : String(index+2)) + "  " + reference.name;
+    name.textContent = label(index + (generating ? 1 : 2)) + "  " + reference.name;
     name.title = reference.name;
     row.append(name);
     for (const [label, text, disabled, callback, about] of [
       ["Move reference up", "↑", index === 0, () => moveReference(index, -1), "refs.up"],
       ["Move reference down", "↓", index === referenceRows.length-1, () => moveReference(index, 1), "refs.down"],
-      ["Remove reference", "×", false, () => changeReferences("/api/references/remove", {id: reference.id}), "refs.remove"],
+      ["Remove reference", "×", false, () => changeReferences("/api/references/remove", [{id: reference.id}]), "refs.remove"],
     ]) {
       const button = document.createElement("button");
       button.type = "button";
@@ -769,7 +1002,7 @@ function drawReferences() {
       button.setAttribute("aria-label", label + ": " + reference.name);
       button.textContent = text;
       button.title = TIPS.controls[about] || "";
-      button.disabled = disabled;
+      button.disabled = attaching || disabled;
       button.onclick = callback;
       row.append(button);
     }
@@ -784,20 +1017,25 @@ function fileData(file) {
     reader.readAsDataURL(file);
   });
 }
-$("add-references").onclick = () => $("reference-files").click();
+$("clear-references").onclick = () => changeReferences("/api/references/clear", [{}]);
+$("add-references").onclick = () => {
+  $("reference-files").dataset.mode = mode;
+  $("reference-files").click();
+};
 $("reference-files").onchange = event => {
   const files = [...event.target.files];
   event.target.value = "";
-  addReferenceFiles(files);
+  if (mode === event.target.dataset.mode) addReferenceFiles(files);
 };
 async function addReferenceFiles(files) {
-  if (!files.length || attaching) return;
+  const state = referenceLists[mode];
+  if (!files.length || !state || state.pending || !state.ready) return;
   const limit = referenceLimit();
   if (!limit) {
-    referenceNote("Choose a reference-capable edit model first.");
+    referenceNote("Choose a model that supports references first.");
     return;
   }
-  if (files.length + referenceRows.length > limit) {
+  if (files.length + state.rows.length > limit) {
     referenceNote("There are more images than this model can use.");
     return;
   }
@@ -806,19 +1044,7 @@ async function addReferenceFiles(files) {
     referenceNote(oversized.name + " exceeds 16 MB.");
     return;
   }
-  attaching = true;
-  drawReferences();
-  try {
-    for (const file of files) {
-      referenceRows = await post("/api/references", {name: file.name, data: await fileData(file)});
-    }
-    referenceNote("");
-  } catch (e) {
-    referenceNote(e.message);
-  } finally {
-    attaching = false;
-    drawReferences();
-  }
+  await changeReferences("/api/references", files);
 }
 const referenceDropzone = $("reference-dropzone");
 const isFileDrag = event => Array.from(event.dataTransfer?.types || []).includes("Files");
@@ -826,7 +1052,8 @@ function highlightReferenceDrop(event) {
   if (!isFileDrag(event)) return;
   event.preventDefault();
   event.stopPropagation();
-  const canAdd = !attaching && referenceRows.length < referenceLimit();
+  const state = referenceLists[mode];
+  const canAdd = !!state?.ready && !state.pending && state.rows.length < referenceLimit();
   event.dataTransfer.dropEffect = canAdd ? "copy" : "none";
   referenceDropzone.classList.toggle("file-over", canAdd);
 }
@@ -854,6 +1081,7 @@ $("strength").oninput=()=>$("str-v").textContent=(+$("strength").value).toFixed(
 $("model").onchange=async()=>{const v=$("model").value;
   if(v==="__manage"){delete $("model").dataset.key;fillSelect();openSection("models");return}
   drawReferences();
+  if(mode==="txt2img")updateSize();
   if(mode==="remove"){quickRemove="";removal=v;selectedScene="";fillSelect();return}
   if(mode==="generate"){generateId=v;fillSelect();return}  // not the Edit model, so nothing is activated
   if(mode==="fill")editAuto=v===AUTO_EDIT;  // a picked model ends Automatic
@@ -896,18 +1124,21 @@ async function start(kind,body){
   }
 }
 $("go").onclick=()=>{if(mode==="select"){submitSelection("describe");return}if(busy||!$("model").value||$("model").value==="__manage")return;const prompt=$("prompt").value.trim(),model=$("model").value;
+  if(referenceBlocked()){openSection("references");return}
   if(mode==="fill"||mode==="remove"){if(!sel){say(mode==="remove"?REMOVE_SELECTION:NO_SEL,"bad");return}
     const b={prompt:mode==="remove"?"":prompt,negative:mode==="fill"?$("neg").value:"",variations,strength:remoteFibo?undefined:(mode==="fill"?+$("strength").value:1),seed:mode==="fill"?seedOf():-1,remove:mode==="remove",engineSource:backendSource};
     if(mode==="remove"){if(selectedScene==="auto"&&autoWaiting())return;
       b.removal=selectedScene==="auto"?advice.method:model;b.model="active";b.cast=$("remove-cast").checked;
       if(selectedScene==="auto"){b.adviceKey=advice.key;b.adviceSource=advice.source}
-    }else{b.model=model;b.useReferences=referenceLimit()>0&&referenceRows.length>0}
+    }else{b.model=model;b.useReferences=referenceLimit()>0&&referenceLists.fill.rows.length>0}
     start("fill",b)}
   else if(mode==="expand"){const m=["left","top","right","bottom"].map(k=>+$("e-"+k).value);if(!m.some(Boolean)){say("Enter the pixels to add on each side, or pick a ratio.","bad");return}
     start("expand",{prompt,negative:"",left:m[0],top:m[1],right:m[2],bottom:m[3],variations,seed:-1,model})}
-  else if(mode==="generate"){if(!prompt){say("Describe the picture first.","bad");return}
-    start("generate",{prompt,negative:"",width:size[0],height:size[1],variations,seed:-1,model,engineSource:backendSource})}
-  else{if(!prompt){say("Describe the image first.","bad");return}const onSel=target==="layer"&&sel;start("txt2img",{prompt,negative:"",width:onSel?0:size[0],height:onSel?0:size[1],variations,seed:-1,model,target})}};
+  else {
+    if(!prompt){say(mode==="generate"?"Describe the picture first.":"Describe the image first.","bad");return}
+    return startCreation(prompt, model);
+  }
+};
 $("cancel").onclick=()=>post("/api/cancel");
 document.querySelectorAll("[data-keep]").forEach(button=>button.onclick=async()=>{
   try { await post("/api/keep", {which:button.dataset.keep}); }
@@ -932,12 +1163,17 @@ function baseContext(){if(!pc.connected)return["Waiting for PhotoCraft...","dim"
   if(mode==="fill"||mode==="remove")return sel?[`${doc.name} · ${doc.width} x ${doc.height} · selection ${sel[2]} x ${sel[3]} px`,"dim","selection"]:[mode==="remove"?REMOVE_SELECTION:NO_SEL,"dim","selection"];
   return[`${doc.name} · ${doc.width} x ${doc.height} · pixels to add on each side`,"dim","image"]}
 function context(){let[t,k,i]=baseContext();if(note){if(note.base!==t)note=null;else{t=note.text;k=note.kind;i={bad:"error",ok:"check",warn:"warn"}[k]||"info"}}
+  if(i==="selection"&&sel&&pc.selectionPercent)t+=" · "+pc.selectionPercent+" selected";
   // The neutral icons looked like a checkbox beside the name: only status icons are drawn, and without one the text starts at the edge.
   const plain=i==="selection"||i==="image";$("ctx-icon").innerHTML=plain?"":svg(i,C[k],14);$("ctx-icon").hidden=plain;$("ctx-text").textContent=t;$("context").style.color=C[k]}
 
 // LaMa and MAT give the same result for the same input; the first one installed is Remove's default (full resolution).
 const PROMPT_FREE=["lama-big","mat-places512"];
-function usable(){return models.filter(r=>r.visible!==false&&r.installed&&r.runnable&&!(r.missing_models||[]).length&&!(r.missing_nodes||[]).length)}
+function usable(){
+  const key = mode === "remove" ? "remove" : ["generate","txt2img"].includes(mode) ? "generate" : "edit";
+  const shown = r => Array.isArray(r.visibleModes) ? r.visibleModes.includes(key) : r.visible !== false;
+  return models.filter(r=>shown(r)&&r.installed&&r.runnable&&!(r.missing_models||[]).length&&!(r.missing_nodes||[]).length);
+}
 // A model Generate can run, shown or not: the rows the native panel counts (text to image, nothing missing).
 function canGenerate(r){return (r.capabilities||[]).includes("txt2img")&&!(r.missing_models||[]).length&&!(r.missing_nodes||[]).length}
 function removalChoices(){const inst=usable(),rem=inst.filter(r=>(r.capabilities||[]).includes("remove")),ids=new Set(rem.map(r=>r.id));
@@ -957,6 +1193,8 @@ function fillSelect(){const s=$("model");let opts;
   else{const inst=usable(),cap=mode==="generate"?"txt2img":mode;opts=inst.filter(r=>(r.capabilities||[]).includes(cap)).map(r=>[r.name,r.id]);
     // Fill also offers the removal models: with an empty prompt they remove (LaMa and MAT ignore a prompt, erasers use their own)
     if(mode==="fill"&&!remoteFibo)inst.filter(r=>(r.capabilities||[]).includes("remove")&&!(r.capabilities||[]).includes("fill")).forEach(r=>opts.push([r.name,r.id]));
+    if(mode==="generate"&&opts.length&&typeof generateTips!=="undefined"&&generateTips["openfill-auto-generate"])
+      opts.unshift(["Automatic","openfill-auto-generate"]);
     if(mode==="fill"&&autoEdit)opts.unshift(["Automatic",AUTO_EDIT])}
   const auto=mode==="fill"&&autoEdit&&editAuto;
   const offered=id=>id&&opts.some(o=>o[1]===id);
@@ -964,7 +1202,7 @@ function fillSelect(){const s=$("model");let opts;
   // What an empty menu says. Generate counts only models that can start from a description: Edit's models do not make it "visible".
   const canRun=r=>r.installed&&r.runnable&&(mode!=="generate"||canGenerate(r));
   const none=opts.length?"":models.some(canRun)?"No visible models":models.length||!comfy?"No models installed":"Checking...";
-  const waiting=autoWaiting(), key=JSON.stringify([opts,want,waiting,none]);$("go").disabled=busy||!opts.length||waiting;if(s.dataset.key===key)return;s.dataset.key=key;
+  const waiting=autoWaiting(), key=JSON.stringify([mode,opts,want,waiting,none,referenceLimit()]);$("go").disabled=busy||!opts.length||waiting||referenceBlocked();if(s.dataset.key===key)return;s.dataset.key=key;
   s.innerHTML="";if(!opts.length){const o=document.createElement("option");o.value="";o.textContent=none;s.appendChild(o)}
   for(const[label,value]of opts){const o=document.createElement("option");o.value=value;o.textContent=label;s.appendChild(o)}
   s.appendChild(document.createElement("hr"));const m=document.createElement("option");m.value="__manage";m.textContent="Manage models...";s.appendChild(m);
@@ -1141,6 +1379,7 @@ async function tick(){
   $("remote-defaults").hidden=!s.remoteFibo;
   if(s.remoteFibo!==remoteFibo){remoteFibo=s.remoteFibo;setMode(mode)}
   if(s.pick){if(lastPick<0)lastPick=s.pick.seq;else if(s.pick.seq!==lastPick){lastPick=s.pick.seq;
+    setInterfaceVisible(true);
     location.hash="#"+(s.pick.action==="panel"?"fill":s.pick.action);window.focus();if(s.pick.action!=="remove")$("prompt").focus();if(s.pick.action==="remove"&&!s.busy){setMode("remove");if(selectedScene==="auto")quickRemove=s.photocraft?.selectionKey||"";else $("go").click()}}}
   if(backendSource!==s.backendSource){backendSource=s.backendSource;inventoryReady=false;models=[];advice=null;fillSelect();void loadModels()}
   pc=s.photocraft||{};doc=pc.document||null;sel=pc.selection||null;comfy=s.comfyReady;sizeRow();
@@ -1150,7 +1389,7 @@ async function tick(){
   context();if(mode==="expand"){presets();expSize()}setupCard(s);
   const j=s.job, running=j.state==="running";busy=s.busy||running;
   $("cancel").disabled=!!j.committing;$("cancel").textContent=j.committing?"Adding result...":"Cancel";
-  $("go").disabled=busy||$("model").value===""||autoWaiting();
+  $("go").disabled=busy||$("model").value===""||autoWaiting()||referenceBlocked();
   $("go").hidden=running;$("cancel").hidden=!running;
   showVariations(j);
   if(mode==="select")selectPreview();
@@ -1171,15 +1410,70 @@ async function tick(){
 // What a model can run, as catalog.job_hint says it: any fill model can also remove; erasers are marked.
 function detail(r){if(r.template==="h3_image_edit")return "Six steps · instruction editing · selected area or whole image";if(r.template==="moss_anypaint")return "Eight steps · describe the finished image · repaints the selected area";if(r.template==="sdxl_edit")return "SDXL masked editing · describe the desired result · 75% change strength";if(r.template==="sdxl_inpaint_edit")return "SDXL native inpainting · describe the desired result";if(r.template==="fibo2_edit")return ((r.id||"").endsWith("-heretic")?"Heretic NVFP4 encoder":"Original BF16 encoder")+" · instruction editing · selected area or whole image";
   if(r.template==="qwen21_edit")return ((r.id||"").endsWith("-lightning-v2-rl")?"Lightning v2 RL · four steps":"Base BF16 checkpoint · 25 steps")+" · instruction editing · selected area or whole image";
-  const words={fill:"fill",expand:"expand",txt2img:"create",remove:"remove",edit:"edit"};
+  const words={fill:"fill",expand:"expand",txt2img:"generate",remove:"remove",edit:"edit"};
   const caps=(r.capabilities||[]).filter(c=>c in words);const list=caps.map(c=>words[c]);
   if(caps.includes("fill")&&!caps.includes("remove"))list.push("remove");
   let what=list.join(", ");what=what.charAt(0).toUpperCase()+what.slice(1);
+  if(r.supportedModes?.length)what=r.supportedModes.map(key=>modeNames[key]).join(", ");
   if(["sdxl_eraser","flux_eraser"].includes(r.template))what+=" (erase-trained)";
   if(!caps.length||r.runnable===false)what=r.neededBy||"Needed by other models";return[what,r.size].filter(Boolean).join(" · ")}
 function mnote(t,kind){const n=$("mnote");n.hidden=!t;n.textContent=t||"";n.className="note "+(kind||"bad")}
 async function act(fn){try{await fn();mnote("")}catch(e){mnote(e.message,"bad")}loadModels()}
-async function loadModels(){const requested=mode;let m;try{m=await get("/api/models?mode="+requested)}catch(e){return}if(mode!==requested||(m.source||"")!==backendSource)return;inventoryReady=true;models=m.rows||[];removalScenes=m.removalScenes||[];autoEdit=!!m.autoEdit;generateDefault=m.generateDefault||"";generateNone=m.generateNone||null;modelTips=m.tips||{};generateTips=m.generateTips||{};$("hw").textContent=m.hardware||m.error||"";
+const modeNames = {generate:"Generate", edit:"Edit", remove:"Remove"};
+function visibilityControls(row) {
+  const custom = Array.isArray(row.visibleModes);
+  const modes = (row.supportedModes || []).filter(key => Object.hasOwn(modeNames, key));
+  const check = (value, label, checked) =>
+    `<label class="model-visible"><input type="checkbox" value="${value}" aria-label="Show ${esc(row.name)} ${value === "global" ? "globally" : "in " + label}" ${checked ? "checked" : ""}>${label}</label>`;
+  const scope = modes.length ? `<select aria-label="Visibility for ${esc(row.name)}">
+    <option value="global">Global</option><option value="custom" ${custom ? "selected" : ""}>Per mode</option></select>` : "";
+  const controls = custom ? modes.map(key => check(key, modeNames[key], row.visibleModes.includes(key))).join("")
+    : check("global", "Show", row.visible !== false);
+  return `<div class="model-scope" role="group" aria-label="${esc(row.name)} visibility" data-visible="${esc(row.id)}" data-tip="models.visible">${scope}<div class="model-modes">${controls}</div></div>`;
+}
+function visibilityChange(row, field, checked) {
+  if (field === "global") return {id:row.id, visible:checked};
+  if (field === "scope") return Array.isArray(row.visibleModes)
+    ? {id:row.id, visible:row.visibleModes.length > 0}
+    : {id:row.id, modes:row.visible === false ? [] : row.supportedModes};
+  const modes = new Set(row.visibleModes);
+  if (checked) modes.add(field);
+  else modes.delete(field);
+  return {id:row.id, modes:[...modes]};
+}
+$("installed").onchange = async event => {
+  const target = event.target, group = target.closest("[data-visible]");
+  if (!group) return;
+  const row = models.find(model => model.id === group.dataset.visible);
+  if (!row) return;
+  const scope = target.tagName === "SELECT";
+  const change = visibilityChange(row, scope ? "scope" : target.value, target.checked);
+  const hadFocus = target === document.activeElement;
+  group.querySelectorAll("input,select").forEach(el => el.disabled = true);
+  try {
+    await post("/api/models/visibility", change);
+    mnote("");
+  } catch (error) {
+    if (scope) target.value = Array.isArray(row.visibleModes) ? "custom" : "global";
+    else target.checked = !target.checked;
+    mnote(error.message);
+  } finally {
+    loadModels.last = loadModels.sequence;
+    await loadModels();
+    group.querySelectorAll("input,select").forEach(el => el.disabled = false);
+    if (hadFocus && document.activeElement === document.body) {
+      const current = [...$("installed").querySelectorAll("[data-visible]")].find(item => item.dataset.visible === row.id);
+      current?.querySelector(scope ? "select" : `input[value="${target.value}"]`)?.focus({preventScroll:true});
+    }
+  }
+};
+async function loadModels(){
+  const requested=mode, request=(loadModels.sequence||0)+1;
+  loadModels.sequence=request;
+  let m;try{m=await get("/api/models?mode="+requested)}catch(e){return}
+  if(request<=loadModels.last||mode!==requested||(m.source||"")!==backendSource)return;
+  loadModels.last=request;
+  inventoryReady=true;models=m.rows||[];removalScenes=m.removalScenes||[];autoEdit=!!m.autoEdit;generateDefault=m.generateDefault||"";generateNone=m.generateNone||null;modelTips=m.tips||{};generateTips=m.generateTips||{};$("hw").textContent=m.hardware||m.error||"";
   fillSelect();tipSelects();if(layout.collapsed.includes("models"))return;
   const inst=models.filter(r=>r.installed).sort((a,b)=>(!a.runnable)-(!b.runnable)||(!a.active)-(!b.active)||a.name.localeCompare(b.name));
   const avail=models.filter(r=>!r.installed&&r.runnable).sort((a,b)=>a.name.localeCompare(b.name));
@@ -1187,11 +1481,14 @@ async function loadModels(){const requested=mode;let m;try{m=await get("/api/mod
     if(r.installed){if((r.missing_models||[]).length)right=`<button class="btn" data-get="${r.id}" data-tip="models.download">Download</button>`;else if(/^(Removing|Installing|Working)/.test(st))right=`<span class="pct">${esc(st)}</span>`;else if(r.runnable&&!r.remote)right=`<button class="icon-btn" data-remove="${r.id}" data-tip="models.uninstall" aria-label="Uninstall ${esc(r.name)}">${svg("trash","currentColor")}</button>`}
     else if(busyRow){const pct=st.startsWith("Downloading")?st.split(" ").pop():"Waiting";right=`<span class="pct">${pct}</span><button class="icon-btn" data-stop="${r.id}" data-tip="models.stop" aria-label="Stop downloading">${svg("close","currentColor")}</button>`;if(st.startsWith("Downloading"))extra=`<div class="bar"><i style="width:${parseInt(pct)||0}%"></i></div>`}
     else right=`<button class="btn" data-get="${r.id}" data-tip="models.download">${r.partial?"Resume":"Download"}</button>`;
-    if(r.installed&&r.runnable)right='<label class="model-visible" data-tip="models.visible"><input type="checkbox" data-visible="'+esc(r.id)+'" aria-label="Show '+esc(r.name)+' in model dropdown" '+(r.visible!==false?'checked':'')+'>Show</label>'+right;
+    if(r.installed&&r.runnable)extra+=visibilityControls(r);
     const det=r.installed&&!r.runnable?[r.neededBy||"Needed by other models",r.size].join(" · "):detail(r)+((r.missing_models||[]).length?" · Needs one more download":"");
-    return `<div class="mrow"><div class="top"><div class="names" title="${esc(modelTips[r.id]||"")}"><div>${esc(r.name)}</div><div class="small">${esc(det)}</div></div>${right}</div>${extra}</div>`};
-  $("installed").innerHTML=inst.map(row).join("");$("inst-box").hidden=!inst.length;$("available").innerHTML=avail.map(row).join("");$("avail-box").hidden=!avail.length;applyTips($("sec-models"));
-  document.querySelectorAll("[data-visible]").forEach(box=>box.onchange=()=>{box.disabled=true;act(()=>post("/api/models/visibility",{id:box.dataset.visible,visible:box.checked}))});
+    const refs=r.generateReferenceLimit ? ` · Generate takes up to ${r.generateReferenceLimit} reference${r.generateReferenceLimit===1?"":"s"}` : "";
+    return `<div class="mrow"><div class="top"><div class="names" title="${esc(modelTips[r.id]||"")}"><div>${esc(r.name)}</div><div class="small">${esc(det+refs)}</div></div>${right}</div>${extra}</div>`};
+  // A background poll should leave an open visibility dropdown and keyboard focus alone.
+  const content=inst.map(row).join(""), installed=$("installed");
+  if(installed.rendered!==content){installed.innerHTML=content;installed.rendered=content}
+  $("inst-box").hidden=!inst.length;$("available").innerHTML=avail.map(row).join("");$("avail-box").hidden=!avail.length;applyTips($("sec-models"));
   document.querySelectorAll("[data-get]").forEach(b=>b.onclick=()=>act(()=>post("/api/models/download",{id:b.dataset.get})));
   document.querySelectorAll("[data-stop]").forEach(b=>b.onclick=()=>act(()=>post("/api/models/stop",{id:b.dataset.stop})));
   document.querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{const r=models.find(x=>x.id===b.dataset.remove);if(confirm(`Uninstall ${short(r.name)}? Its files (${r.size}) are deleted. Files other models use are kept.`))act(()=>post("/api/models/remove",{id:r.id}))})}
@@ -1213,13 +1510,139 @@ $("save-engine").onclick=async()=>{
   catch(e) { settingsNote(e.message,"bad"); }
 };
 
+// A key lives in a one-use masked dialog, never in the page settings or its saved preferences.
+function cloudKey(name,apply){
+  const dialog=document.createElement("dialog"), box=document.createElement("div");
+  dialog.id="cloud-key";box.className="stack";
+  const label=document.createElement("label"), entry=document.createElement("input");
+  label.className="stack";label.textContent=name+" API key";
+  entry.type="password";entry.autocomplete="new-password";entry.spellcheck=false;
+  entry.setAttribute("autocapitalize","off");entry.setAttribute("autocorrect","off");
+  const buttons=document.createElement("div"),cancel=document.createElement("button"),save=document.createElement("button");
+  buttons.className="cloud-row";cancel.type=save.type="button";
+  cancel.className="btn";cancel.textContent="Cancel";save.className="btn accent";save.textContent="Save key";
+  function discard(){
+    entry.value="";window.removeEventListener("pagehide",discard);
+    if(dialog.open)dialog.close();
+    dialog.remove();
+  }
+  function submit(){
+    const value=entry.value.trim();discard();
+    if(value)apply(value);
+  }
+  entry.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();submit()}};
+  dialog.oncancel=discard;cancel.onclick=discard;save.onclick=submit;
+  window.addEventListener("pagehide",discard);
+  buttons.append(cancel,save);label.append(entry);box.append(label,buttons);
+  dialog.append(box);document.body.append(dialog);dialog.showModal();entry.focus();
+}
+function cloudPanel(){
+  const master=$("cloud-enabled"),images=$("cloud-images"),options=$("cloud-options");
+  const status=$("cloud-status"),setup=$("cloud-setup"),list=$("cloud-list");
+  let saving=false,revision=0,shown=null;
+  function render(data){
+    if(!data?.providers)throw new Error("No cloud settings");
+    shown=data;
+    master.disabled=images.disabled=false;
+    master.checked=data.enabled;images.checked=data.allow_images;
+    const count=Object.values(data.providers).filter(p=>p.enabled&&p.configured).length;
+    status.textContent=!data.enabled?"Off. Automatic uses your existing engines.":!count?"On. Set up a provider with an API key to use it.":
+      count+" provider"+(count===1?"":"s")+" configured. Image uploads "+(data.allow_images?"allowed.":"off.");
+    status.className="small";
+    $("cloud-storage").textContent=(data.can_save?"Saved keys are protected by Windows. Changes save immediately.":
+      "Set API keys using the environment variables above and restart OpenFill.")+" Check each provider you want to use.";
+    list.replaceChildren();
+    for(const [id,p] of Object.entries(data.providers)){
+      const row=document.createElement("div"), group=document.createElement("div"),label=document.createElement("label");
+      const check=document.createElement("input"), detail=document.createElement("div");
+      const change=update=>send({providers:{[id]:update}});
+      row.className="cloud-row";label.className="check";check.type="checkbox";check.checked=p.enabled;
+      check.onchange=()=>change({enabled:check.checked});
+      label.append(check,master.nextElementSibling.cloneNode(true),p.name);
+      row.append(label);
+      function action(title,fn){
+        const button=document.createElement("button");
+        button.type="button";button.className="btn";button.textContent=title;button.onclick=fn;
+        button.setAttribute("aria-label",title+" · "+p.name);row.append(button);
+      }
+      if(data.can_save&&p.source!=="environment"){
+        action(p.source==="saved"?"Replace":"Add key",()=>cloudKey(p.name,key=>change({key})));
+        if(p.source==="saved")action("Forget",()=>{if(confirm("Forget the saved "+p.name+" API key?"))change({clear:true})});
+      }
+      detail.className="small";
+      detail.textContent=(p.source==="environment"?"Environment":p.source==="saved"?(p.configured?"Saved key":"Key unavailable"):"No key")+" · "+p.env;
+      group.append(row,detail);list.append(group);
+    }
+  }
+  function unavailable(){
+    if(shown)render(shown);
+    status.className="note bad";status.textContent="Cloud settings unavailable. Check the key and wait for any active job.";
+  }
+  async function send(changes){
+    if(saving)return;
+    saving=true;revision++;
+    for(const input of $("cloud").querySelectorAll("input,button"))input.disabled=true;
+    try{render(await post("/api/cloud",changes))}
+    catch{unavailable()}
+    finally{saving=false;setup.disabled=false}
+  }
+  async function refresh(){
+    if(saving)return;
+    const token=++revision;
+    try{const data=await get("/api/cloud");if(token===revision)render(data)}
+    catch{if(token===revision)unavailable()}
+  }
+  master.onchange=()=>send({enabled:master.checked});
+  images.onchange=()=>send({allow_images:images.checked});
+  setup.onclick=()=>{
+    options.hidden=!options.hidden;
+    setup.setAttribute("aria-expanded",String(!options.hidden));
+    setup.textContent=options.hidden?"Set up…":"Done";
+    if(!options.hidden)refresh();
+  };
+  window.addEventListener("focus",refresh);
+  refresh();
+}
+cloudPanel();
+
 function openTab(){
   const h=location.hash.slice(1);
   const want={t2i:"txt2img",panel:"fill",settings:"engine"}[h]||h;
   if(sections.has(want))openSection(want);
   else if(GO[want]){setMode(want);openSection("edit")}
 }
-window.addEventListener("hashchange",openTab);
+// Hide the controls in place so prompts, attachments, job progress and results stay intact.
+const interfaceToggle = $("toggle-interface"), workspace = $("workspace");
+let previousFocus = null, previousScroll = 0;
+function setInterfaceVisible(visible) {
+  if (workspace.hidden !== visible) return;
+  if (!visible) {
+    endSelectionDrag();
+    previousFocus = workspace.contains(document.activeElement) ? document.activeElement : null;
+    previousScroll = window.scrollY;
+  }
+  workspace.hidden = !visible;
+  const label = visible ? "Hide OpenFill controls" : "Show OpenFill controls";
+  interfaceToggle.setAttribute("aria-expanded", String(visible));
+  interfaceToggle.setAttribute("aria-label", label);
+  interfaceToggle.title = label + " (Ctrl+Alt+O)";
+  if (visible) {
+    if (previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
+    previousFocus = null;
+    window.scrollTo(0, previousScroll);
+  } else {
+    interfaceToggle.focus();
+  }
+}
+interfaceToggle.onclick = () => setInterfaceVisible(workspace.hidden);
+document.addEventListener("keydown", event => {
+  if (event.defaultPrevented || event.isComposing || !event.ctrlKey || !event.altKey || event.shiftKey ||
+      event.metaKey || event.getModifierState("AltGraph") || event.code !== "KeyO" ||
+      document.querySelector("dialog[open]")) return;
+  event.preventDefault();
+  if (!event.repeat) setInterfaceVisible(workspace.hidden);
+});
+window.addEventListener("hashchange", () => { setInterfaceVisible(true); openTab(); });
 setMode("fill");
 get("/api/layout").then(saved=>{if(!layoutRevision){layout=saved;drawLayout()}}).catch(()=>{}).finally(openTab);
 loadSettings().catch(()=>{});

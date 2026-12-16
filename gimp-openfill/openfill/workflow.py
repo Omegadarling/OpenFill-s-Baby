@@ -2100,9 +2100,67 @@ def build_fill(
 #
 # Each graph is the model's published text-to-image workflow (ComfyUI's templates
 # image_flux3_klein_distilled_t2i, image_qwen_image_2_1_t2i, image_minimax_h3_image_t2i,
-# image_moss_image_t2i and image_ideogram_4_6_text_to_image; FIBO 2.0 as its node documents it, with no
-# picture attached). None loads
-# a picture: the document is not part of the request.
+# image_moss_image_t2i and image_ideogram_4_6_text_to_image, plus the FIBO 2.0 encoder).
+# Only explicitly attached images may condition Generate. Canvas pixels are never an input.
+
+# Generate has no reserved edit target. The first attachment is picture 1.
+# Bound large reference sets to the session cap (15) and use a smaller budget
+# on high-memory models.
+_GENERATE_REFERENCES = {
+    "fibo2_edit": (15, "<image_N>"),
+    QWEN21_EDIT_TEMPLATE: (15, "<imageN>"),
+    H3_IMAGE_EDIT_TEMPLATE: (5, "<Picture N>"),
+    FLUX3_KLEIN_EDIT_TEMPLATE: (4, ""),
+    IDEOGRAM46_TEMPLATE: (4, ""),
+}
+
+
+def generate_reference_options(model) -> tuple[int, str]:
+    """Return attachment budget and prompt syntax for a ModelEntry or resolved ModelSpec."""
+    template = getattr(model, "effective_template", None) or getattr(model, "template", None)
+    if template in (FLUX3_KLEIN_EDIT_TEMPLATE, IDEOGRAM46_TEMPLATE) and not getattr(
+        model, "reference_multi_latent", True
+    ):
+        return 0, ""
+    return _GENERATE_REFERENCES.get(template, (0, ""))
+
+
+def generate_reference_limit(model) -> int:
+    return generate_reference_options(model)[0]
+
+
+def validate_generate_references(model: ModelSpec, count: int) -> None:
+    if not count:
+        return
+    limit = generate_reference_limit(model)
+    if not limit:
+        raise ValueError(
+            "This model does not support reference images in Generate. Choose another model or remove the attachments."
+        )
+    if count > limit:
+        noun = "image" if limit == 1 else "images"
+        raise ValueError(f"This model accepts at most {limit} reference {noun} in Generate.")
+
+
+def _generate_slots(g: Graph, references: tuple[str, ...], *, multi_latent: bool = False) -> dict:
+    """Wire uploaded names in order. ReferenceMultiLatent uses zero-based input keys."""
+    slots = {}
+    for i, name in enumerate(references, 1):
+        node = g.add(f"reference_{i}", "LoadImage", image=name)
+        key = f"images.image{i - 1}" if multi_latent else f"images.image_{i}"
+        slots[key] = g.out(node)
+    if references:
+        slots["vae"] = g.out("vae")
+    return slots
+
+
+def _reference_condition(g: Graph, inputs: dict, *, negative: bool) -> list:
+    if negative:
+        inputs["negative"] = g.out("prompt_negative")
+    inputs["resolution.megapixels"] = 1.0
+    g.add("reference", "ReferenceMultiLatent", positive=g.out("prompt_positive"), resolution="resize", **inputs)
+    return g.out("reference", 0)
+
 
 TXT2IMG_MAX_RATIO = 4.0  # a thinner box is generated at 4:1 and stretched to fit
 TXT2IMG_AREA_SLACK = 0.1  # a box within a tenth of a model's area is generated as it is
@@ -2209,9 +2267,10 @@ def _txt2img_finish(g: Graph, samples: list, filename_prefix: str) -> dict:
     return g.to_dict()
 
 
-def build_fibo2_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
-    """FIBO 2.0 from a prompt alone: its encoder with no picture attached returns the conditioning
-    and an empty latent of the requested size."""
+def build_fibo2_txt2img(
+    req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img", *, reference_refs: tuple[str, ...] = ()
+) -> dict:
+    """Use FIBO's native reference conditioning and empty latent of the requested size."""
     g = Graph()
     _txt2img_loaders(g, req, "FIBO 2.0", "fibo2")
     g.add(
@@ -2223,6 +2282,7 @@ def build_fibo2_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "
         width=int(req.width),
         height=int(req.height),
         batch_size=_txt2img_batch(req),
+        **_generate_slots(g, reference_refs),
     )
     g.add(
         "sampler",
@@ -2241,8 +2301,10 @@ def build_fibo2_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "
     return _txt2img_finish(g, g.out("sampler"), filename_prefix)
 
 
-def build_qwen21_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
-    """Qwen Image 2.1 from a prompt alone: the encoder without reference pictures, on an empty latent."""
+def build_qwen21_txt2img(
+    req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img", *, reference_refs: tuple[str, ...] = ()
+) -> dict:
+    """Use Qwen's conditioning but ignore its first-image latent size. Generate sets its own size."""
     g = Graph()
     _txt2img_loaders(g, req, "Qwen Image 2.1", "qwen_image", device="default")
     g.add(
@@ -2252,6 +2314,7 @@ def build_qwen21_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = 
         prompt=req.prompt,
         negative_prompt=req.negative or "",
         resolution=QWEN21_RESOLUTION,
+        **_generate_slots(g, reference_refs),
     )
     g.add("cache", "QwenImage21Cache", model=g.out("unet"), device="auto", dtype="default")
     g.add("latent", "EmptyLatentImage", width=int(req.width), height=int(req.height), batch_size=_txt2img_batch(req))
@@ -2288,18 +2351,22 @@ def build_qwen21_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = 
     return _txt2img_finish(g, g.out("sampler"), filename_prefix)
 
 
-def build_h3_image_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
-    """MiniMax H3 Image from a prompt alone: its conditioning node without pictures gives the empty latent."""
+def build_h3_image_txt2img(
+    req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img", *, reference_refs: tuple[str, ...] = ()
+) -> dict:
+    """MiniMax H3 Image conditioning takes the requested size with or without references."""
     g = Graph()
     _txt2img_loaders(g, req, "MiniMax H3 Image", "minimax", device="default")
+    slots = _generate_slots(g, reference_refs)
+    slots["vae"] = g.out("vae")
     g.add(
         "encode",
         "MiniMaxH3ImageConditioning",
         clip=g.out("clip"),
-        vae=g.out("vae"),
         prompt=req.prompt,
         width=int(req.width),
         height=int(req.height),
+        **slots,
     )
     g.add("negative", "ConditioningZeroOut", conditioning=g.out("encode", 0))
     # The H3 transformer takes one latent at a time: one sampler per seed, joined for decoding.
@@ -2323,22 +2390,37 @@ def build_h3_image_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str 
     return _txt2img_finish(g, samples, filename_prefix)
 
 
-def build_flux3_klein_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
-    """FLUX 3 Klein (distilled) from a prompt alone: plain text conditioning on an empty FLUX.2 latent,
-    with no reference node and the model's own sampling shift, as its text-to-image template has it."""
+def build_flux3_klein_txt2img(
+    req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img", *, reference_refs: tuple[str, ...] = ()
+) -> dict:
+    """FLUX 3 Klein on an empty FLUX.2 latent. Use the edit graph's shift only for references."""
     g = Graph()
     _txt2img_loaders(g, req, "FLUX 3 Klein", "flux3", device="default")
     g.add("prompt_positive", "CLIPTextEncode", clip=g.out("clip"), text=req.prompt)
     g.add("prompt_negative", "CLIPTextEncode", clip=g.out("clip"), text=req.negative or "")
+    model, positive, negative = g.out("unet"), g.out("prompt_positive"), g.out("prompt_negative")
+    if reference_refs:
+        positive = _reference_condition(g, _generate_slots(g, reference_refs, multi_latent=True), negative=True)
+        negative = g.out("reference", 1)
+        g.add(
+            "shift",
+            "ModelSamplingFlux",
+            model=model,
+            max_shift=FLUX3_KLEIN_SHIFT,
+            base_shift=FLUX3_KLEIN_SHIFT,
+            width=int(req.width),
+            height=int(req.height),
+        )
+        model = g.out("shift")
     g.add(
         "latent", "EmptyFlux2LatentImage", width=int(req.width), height=int(req.height), batch_size=_txt2img_batch(req)
     )
     g.add(
         "sampler",
         "KSampler",
-        model=g.out("unet"),
-        positive=g.out("prompt_positive"),
-        negative=g.out("prompt_negative"),
+        model=model,
+        positive=positive,
+        negative=negative,
         latent_image=g.out("latent"),
         seed=int(seed),
         steps=int(req.sampling.steps),
@@ -2386,14 +2468,17 @@ def build_moss_image_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: st
     return _txt2img_finish(g, g.out("sampler"), filename_prefix)
 
 
-def build_ideogram46_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
-    """Ideogram 4.6 from a prompt alone: text conditioning on an empty FLUX.2 latent, sampled without guidance on
+def build_ideogram46_txt2img(
+    req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img", *, reference_refs: tuple[str, ...] = ()
+) -> dict:
+    """Ideogram 4.6 with optional reference conditioning on an empty FLUX.2 latent, sampled without guidance on
     the model's own schedule. A model that carries the magic prompt LoRA first has the text encoder, with that
     LoRA, rewrite the prompt into the caption the model was trained on; the caption is then encoded by the text
     encoder without the LoRA. The model takes no negative prompt."""
     g = Graph()
     _txt2img_loaders(g, req, "Ideogram 4.6", "ideogram4", device="default")
     width, height = int(req.width), int(req.height)
+    slots = _generate_slots(g, reference_refs, multi_latent=True)
     text: str | list = req.prompt
     if req.model.lora:
         g.add(
@@ -2405,6 +2490,8 @@ def build_ideogram46_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: st
             strength_model=0.0,
             strength_clip=1.0,
         )
+        # Magic's slots start at 1 whereas ReferenceMultiLatent starts at 0.
+        magic_images = {f"images.image{i + 1}": slots[f"images.image{i}"] for i in range(len(reference_refs))}
         g.add(
             "magic",
             "Ideogram46MagicPrompt",
@@ -2414,9 +2501,11 @@ def build_ideogram46_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: st
             height=height,
             seed=int(seed),
             **IDEOGRAM46_MAGIC,
+            **magic_images,
         )
         text = g.out("magic")
     g.add("prompt_positive", "CLIPTextEncode", clip=g.out("clip"), text=text)
+    positive = _reference_condition(g, slots, negative=False) if reference_refs else g.out("prompt_positive")
     g.add("latent", "EmptyFlux2LatentImage", width=width, height=height, batch_size=_txt2img_batch(req))
     g.add(
         "sigmas",
@@ -2430,7 +2519,7 @@ def build_ideogram46_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: st
     )
     g.add("sampler_select", "KSamplerSelect", sampler_name="euler")
     g.add("noise", "RandomNoise", noise_seed=int(seed))
-    g.add("guider", "BasicGuider", model=g.out("unet"), conditioning=g.out("prompt_positive"))
+    g.add("guider", "BasicGuider", model=g.out("unet"), conditioning=positive)
     g.add(
         "sampler",
         "SamplerCustomAdvanced",
@@ -2463,9 +2552,14 @@ NO_TXT2IMG_TEMPLATES = (
 )
 
 
-def build_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img") -> dict:
-    """A picture from a prompt alone: a server model's own graph, else the checkpoint graph (the
+def build_txt2img(
+    req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfill/txt2img", *, reference_refs: tuple[str, ...] = ()
+) -> dict:
+    """A prompt with optional attached references: a server model's own graph, else the checkpoint graph (the
     catalog's SD 1.5 and SDXL models, and a server's ordinary SDXL checkpoints)."""
+    if req.reference_images and len(req.reference_images) != len(reference_refs):
+        raise ValueError("Not all Generate reference images were uploaded.")
+    validate_generate_references(req.model, len(reference_refs))
     template = req.model.effective_template
     if template == "flux_fill":
         raise ValueError("FLUX.1 Fill is an inpainting model; use it for Generative Fill or Expand")
@@ -2475,6 +2569,8 @@ def build_txt2img(req: Txt2ImgRequest, seed: int, filename_prefix: str = "openfi
     if builder is not None:
         if not req.prompt.strip():
             raise ValueError("Describe the picture first")
+        if reference_refs:
+            return builder(req, seed, filename_prefix, reference_refs=reference_refs)
         return builder(req, seed, filename_prefix)
     g = Graph()
     model, clip, vae = _checkpoint(g, req.model.checkpoint)

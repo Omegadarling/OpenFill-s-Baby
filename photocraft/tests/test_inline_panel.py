@@ -58,8 +58,11 @@ class InlinePanelTests(unittest.TestCase):
         }
         service.state.snapshot.return_value = {"state": "idle", "variations": []}
         service.references = ReferenceImages()
-        service.reference_rows.side_effect = service.references.rows
-        service.add_reference_files.side_effect = service.references.add_files
+        service.generate_references = ReferenceImages()
+        service.reference_rows.side_effect = lambda mode="fill": (
+            service.generate_references if mode == "generate" else service.references).rows()
+        service.add_reference_files.side_effect = lambda paths, mode="fill": (
+            service.generate_references if mode == "generate" else service.references).add_files(paths)
         watcher = Mock()
         watcher.snapshot.return_value = {
             "connected": True,
@@ -357,6 +360,91 @@ class InlinePanelTests(unittest.TestCase):
         bar.refresh_model_visibility()
         self.assertEqual(bar.model_box.values, [self.qwen_name])
         self.assertFalse(bar.go.disabled)
+
+    def test_per_mode_visibility_persists_and_switches_back_to_global(self):
+        bar = self.bar
+        facts = self.refresher.get()
+        facts["rows"][0].update(supportedModes=["generate", "edit", "remove"])
+        facts["models"].update(txt2img=[(self.qwen, self.qwen_name)], remove=[(self.qwen, self.qwen_name)])
+        bar.refresh_model_visibility()
+        def row():
+            return bar.models_view._rows[self.qwen]
+        self.assertEqual(row()["scope"].get(), "Global")
+        row()["scope"].pick("Per mode")
+        bar.refresh_model_visibility()
+        self.assertEqual(row()["scope"].get(), "Per mode")
+        self.assertTrue(all(widget.get() for widget in row()["modes"].values()))
+        bar.root.update_idletasks()
+        self.assertLessEqual(row()["frame"].winfo_reqwidth(), ui.CW - 2)
+        row()["modes"]["edit"].set(False)
+        row()["modes"]["remove"].set(False)
+        bar.refresh_model_visibility()
+        self.assertEqual(bar.model_box.values, [self.sdxl_name])
+        self.assertEqual(Settings.load(self.service.app.paths.config).model_modes, {self.qwen: ["generate"]})
+        bar.select_tab("generate")
+        self.assertEqual(bar.model_box.values, [self.qwen_name])
+        self.service.removal_advice.return_value = {"status": "loading"}
+        bar.select_tab("remove")
+        self.assertNotIn(self.qwen, bar._model_ids.values())
+        row()["scope"].pick("Global")
+        bar.refresh_model_visibility()
+        self.assertEqual(Settings.load(self.service.app.paths.config).model_modes, {})
+        self.assertIn(self.qwen, bar._model_ids.values())
+        row()["visibility"].set(False)
+        bar.refresh_model_visibility()
+        row()["scope"].pick("Per mode")
+        bar.refresh_model_visibility()
+        self.assertFalse(any(widget.get() for widget in row()["modes"].values()))
+        self.assertNotIn(self.qwen, bar._model_ids.values())
+
+    def test_generate_has_its_own_references_and_blocks_unsupported_or_too_many(self):
+        bar = self.bar
+        facts = self.refresher.get()
+        facts["models"]["txt2img"] = facts["models"]["fill"]
+        row = facts["rows"][0]
+        row.update(generateReferenceLimit=2, generateReferenceSyntax="<imageN>")
+        files = [self.profile / "subject.png", self.profile / "style.png"]
+        for path, color in zip(files, ("red", "blue"), strict=True):
+            Image.new("RGB", (24, 18), color).save(path)
+        self.service.references.add_files(files[:1])
+        bar.select_tab("generate")
+        refs = bar.references
+        self.assertEqual(refs.rows, [])
+        self.assertEqual(refs.limit, 2)
+        self.assertIn("2 reference images", bar.model_box.item_tip(self.qwen_name))
+        refs._add_files(files)
+        self.assertTrue(bar.go.disabled)
+        callback, args = bar.calls.get(timeout=5)
+        callback(*args)
+        self.assertEqual([r["name"] for r in refs.rows], ["subject.png", "style.png"])
+        self.assertTrue(refs.add.disabled)
+        self.assertEqual(refs.token(0), "<image1>")
+        refs._move(1, -1)
+        self.assertEqual(refs.rows[0]["name"], "style.png")
+        bar.prompt.set("Use the style of <image1> for <image2>.")
+        bar.generate()
+        self.assertEqual(self.service.start.call_args.args[0], "generate")
+        self.assertTrue(self.service.start.call_args.args[1]["useReferences"])
+        self.service.start.reset_mock()
+        row["generateReferenceLimit"] = 1
+        bar._fill_models()
+        self.assertTrue(bar.go.disabled)
+        bar.generate()
+        self.service.start.assert_not_called()
+        refs._remove(refs.rows[0]["id"])
+        self.assertFalse(bar.go.disabled)
+        bar._model_picked(self.sdxl_name)
+        self.assertTrue(bar.go.disabled)
+        self.assertIn("clear", refs.help.cget("text"))
+        self.assertEqual(len(refs.rows), 1)
+        refs.clear.invoke()
+        self.assertEqual(refs.rows, [])
+        self.assertFalse(bar.go.disabled)
+        bar.generate()
+        self.assertNotIn("useReferences", self.service.start.call_args.args[1])
+        bar.select_tab("fill")
+        self.assertEqual([r["name"] for r in refs.rows], ["subject.png"])
+        self.assertEqual(refs.token(0), "<image2>")
 
     def test_edit_offers_automatic_first_until_a_model_is_picked(self):
         from openfill_photocraft.edit_plan import AUTO_EDIT

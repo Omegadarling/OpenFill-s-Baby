@@ -1,36 +1,60 @@
 # OpenFill's Baby for PhotoCraft
 
+In **Automatic**, removal compares the surface inside and alongside the selection to catch halos and excessive smoothing. Replacement edits check the immediate edge as well as the wider background. For a two-color change, name both colors and the parts to recolor. Single-color edits keep the smaller coverage limit.
+
+In **Generate**, choose **New image** to set an aspect ratio and a target in megapixels. You can pick from 21 ratios, including 1:1, 3:2, 4:5, 16:9, 9:16 and 2.39:1. Enter a decimal such as 2.25. The preview shows the pixel dimensions and actual MP after fitting the chosen model. Generate on a layer still uses the canvas or selection.
+
+Canvas puts movable controls over PhotoCraft. Click **Joey** or the **OpenFill** name to hide them. Click the small Joey logo to restore them. The **×** on the computer toolbar also hides the controls. Your prompt and toolbar positions stay in place, and jobs keep running.
+
+Press **Ctrl+Alt+O** on Windows or Linux, or **Control+Option+O** on macOS. On Windows use the left Alt key. On Windows and macOS the shortcut also works from the PhotoCraft window launched by OpenFill. On Linux focus OpenFill first. The browser view remains available separately.
+
+Open **Settings → Generation** for generation options. Use **Settings → Computer** to choose an engine. **Local setup** appears there for a managed local engine. If PhotoCraft is too small for Canvas, only Joey appears until the window is enlarged. Deliberately hidden controls stay hidden when you resize the editor.
+
 Generate pictures, and select, edit, and remove objects in [PhotoCraft](https://github.com/storytold/photocraft), using [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
 
 **[Download the latest PhotoCraft installer](https://github.com/Omegadarling/OpenFill-s-Baby/releases/latest).** Choose the `openfill-photocraft-*.zip` asset and follow the instructions below for your platform.
 
-The standard tools share the engine from [upstream OpenFill](https://github.com/beckettharriman/openfill). This fork adds a Generate mode that makes a picture from a description, WeVisOne-VL object selection, reference-guided editing with MiniMax H3 Image, Qwen Image 2.1 and FIBO 2.0, prompt-free removal with automatic method choice, saved ComfyUI servers, and a rearrangeable panel with variation review.
+The standard tools share the engine from [upstream OpenFill](https://github.com/beckettharriman/openfill). This fork adds a Generate mode that makes a picture from a description, WeVisOne-VL object selection, reference-guided editing with MiniMax H3 Image, Qwen Image 2.1 and FIBO 2.0, prompt-free removal with automatic method choice, saved ComfyUI servers, and movable toolbars with variation review.
 
-## Current interface (0.20.3)
+[Archived browser screenshots and credits for 0.20.3](https://github.com/Omegadarling/OpenFill-s-Baby/blob/photocraft-v0.43.1/docs/screenshots/README.md#photocraft-0203)
 
-<table>
-<tr><th>Select</th><th>Remove</th></tr>
-<tr>
-<td valign="top"><a href="../docs/screenshots/photocraft-select-0.20.3.png"><img src="../docs/screenshots/photocraft-select-0.20.3.png" width="340" alt="Select by click, box or description, with Add/Subtract, selection overlay and exact Grow controls."></a></td>
-<td valign="top"><a href="../docs/screenshots/photocraft-remove-0.20.3.png"><img src="../docs/screenshots/photocraft-remove-0.20.3.png" width="340" alt="Remove with Automatic choosing MiniMax H3 Image, manual method choice and one to five variations."></a></td>
-</tr>
-</table>
+## Optional cloud services for Automatic
 
-Captured from the 0.20.3 browser UI on November 15, 2026 with saved example data. The native panel offers the same tools. [Edit and engine screenshots](../README.md#edit-with-references-and-choose-where-it-runs) · [Capture details and credits](../docs/screenshots/README.md#photocraft-0203)
+Cloud services start **off**. The switch is independent of your shared ComfyUI server and Multi-engine settings.
+
+1. Open **Engine → Cloud services → Set up…** in the desktop panel or browser companion.
+2. Add a provider key and check the providers Automatic may use. On Windows, **Add key** saves a protected key for this user and OpenFill profile. **Forget** removes the saved copy. Alternatively, set an environment variable before launching OpenFill. Only environment variables are supported for keys outside Windows. A saved key takes priority.
+3. Turn on **Cloud services**. Begin with **Generate → Automatic**, one variation and the default random seed. An enabled advisor or generator may receive your prompt. Generate does not upload your open picture, even when the result goes into a selection.
+4. For edits, large removals or extending an empty canvas, separately enable **Allow sending the image and mask**. The selected image provider may receive the full visible picture, including areas outside the selection. Use only artwork you can send to that provider. To outpaint, enlarge the canvas, select the empty edge and run Automatic Edit with “outpaint” or a description of the extension.
+
+| Provider | Environment variable | Role in Automatic |
+| --- | --- | --- |
+| [fal.ai](https://fal.ai/models/fal-ai/flux-pro/v1/fill/api) | `FAL_KEY` | Generation, masked replacement, removal and outpainting |
+| [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/image-generation) | `OPENROUTER_API_KEY` | Text advice and image generation |
+| [OpenAI](https://developers.openai.com/api/docs/guides/image-generation) | `OPENAI_API_KEY` | Generation, detailed masked edits, removal and outpainting |
+| [Anthropic](https://platform.claude.com/docs/en/api/messages/create) | `ANTHROPIC_API_KEY` | Text advice for choosing among available methods |
+| [Magnific](https://docs.magnific.com/api-reference/image-expand/post-flux-pro) | `MAGNIFIC_API_KEY` | Realistic generation and rectangular canvas expansion |
+
+An eligible job may make **one paid routing request and one paid image request**. Anthropic takes priority over OpenRouter for advice when both are checked. The text advisor sees route descriptions and up to 4,000 characters of the request. It can select only an available route. You can leave both advisors unchecked and use the built-in rules with the other image providers. Enabling a service does not guarantee it will be chosen.
+
+Select, manually chosen models, reference edits, fixed seeds, multiple requested variations, negative prompts and custom strengths continue to use existing engines. Automatic keeps small removals and recognized local color and sign-text work on those engines. A cloud result supplies one image. When a cloud request fails, OpenFill falls back to the existing Automatic path without trying another paid provider. Cancelling stops OpenFill from applying a pending image. A request already submitted may still incur a charge.
+
+Cloud routing is experimental. The ranking rules are provisional until cloud results have been rated. Turning the master switch off restores the existing Automatic choices without deleting saved keys.
 
 ## Generate a picture
 
-Choose **Generate**, the first mode in the row, describe the picture and click **Generate**. It takes nothing from the document:
+Choose **Generate** and describe your picture. On supported ComfyUI models, add and reorder reference images. Generate keeps its own reference list separate from Edit. Automatic takes the number of references into account when choosing a compatible model.
 
-- With an image open, the picture becomes a new layer the size of the canvas. It goes in as one step, so one Undo takes it back.
-- With a selection, the picture is made for the selection, and the selection becomes the layer's mask, soft edges included.
-- With no image open, it becomes a new image of the size you pick (Square, Landscape or Portrait).
+- Choose **New image** to create a separate document, even if you have another picture open. Choose an aspect ratio and enter the target megapixels.
+- Choose **Layer** to place the picture on the current canvas. With a selection, OpenFill fits the picture to the selection and uses its soft edges as a layer mask.
 
-Several variations all go in as layers with the first one showing; show another in PhotoCraft's Layers panel. There is no picker as in Edit. A layer moved, a selection drawn or another change to the document while the picture is being made stops the result.
+Request up to five variations. The first layer is visible when they arrive. In a new Generate document, click its **Recent** thumbnails to switch pictures. Shift-click to recall the prompt. If the document changes, the shortcuts return to prompt recall. You can also use PhotoCraft’s Layers panel.
 
 Generate lists the models that can start from a description. On an existing ComfyUI server these are FLUX 3 Image Klein, Qwen Image 2.1 (full and Lightning), MiniMax H3 Image, FIBO 2.0, [MOSS Image](#moss-image) and [Ideogram 4.6 Dev](#ideogram-46-dev), as far as the server has them, and any 4-channel [SDXL](#sdxl) checkpoint a custom build has registered (the public registry starts empty). On the managed engine they are the installed SD 1.5 and SDXL models that Create uses. Generate runs on the shared server, or with [Multi-engine](#use-a-different-engine-for-each-mode) on the server chosen for Generate, and starts on FLUX 3 Image Klein where the server has it. The panel remembers the model you pick, apart from Edit's; the browser view keeps it until the page is reloaded.
 
 A server's model draws at the size it was made for, in the layer's proportions: about 1 megapixel for FIBO, MOSS Image and a registered SDXL checkpoint, 1 to 1.8 for Qwen, 1 to 4 for FLUX 3 and Ideogram, and always about 4 for H3. A layer of such a size is drawn as it is; any other is fitted to the layer afterwards, so a very large canvas gets a softer picture.
+
+**Automatic** is an optional Generate choice on engines with plain Ideogram 4.6 Dev and another ordinary generator. Put each piece of required text in its own quotes. Automatic favours FLUX 3 Image Klein for general pictures, many short inscriptions and photos of several simply labelled objects. It favours Ideogram for longer copy, complex lettering, multiple lines and designed layouts. It chooses one visible model and leaves Magic Prompt off. Check the [Ideogram terms](#ideogram-46-dev) before using it. Pick a named model to guarantee a particular generator.
 
 ## Select an object
 
@@ -43,6 +67,10 @@ With **With its attached parts** ticked (it is by default), a selection also tak
 The preview is read from PhotoCraft while you are at the OpenFill panel (the pointer over it, or typing in it) and after a click on **Show selection overlay**. While you work in PhotoCraft the last preview stays, and for a document not shown yet a line asks you to move the pointer to the panel. A layered document is read through a merged copy, which is in front in PhotoCraft for a moment and then closed; this is why deleting or moving layers with Select open no longer brings up PhotoCraft's "Saved ... with 1 warning" notices. On Linux in a Wayland session the pointer cannot be followed once it leaves the panel, so there the preview is read while the panel has the keyboard, and the line asks for a click in the panel instead.
 
 **AI setup:** use a ComfyUI build with the built-in [WeVisOne-VL Detect node](https://github.com/Comfy-Org/ComfyUI/pull/17632). Put one of the [Comfy-Org WeVisOne-VL encoders](https://huggingface.co/Comfy-Org/WeVisOne-VL/tree/135355350443103e34089dd39264fe0651691929/text_encoders) in that server's `models/text_encoders` folder. Use the ComfyUI conversion, which includes the mask decoder. The 4B BF16 file is 9.7 GB; 2B and INT8 files are also supported. OpenFill discovers the file by its loader name. These weights are optional and are not part of the OpenFill download.
+
+For clearly separated objects in a row or column, try “the second chair from the left”, “the first and third chairs from the right”, “the middle two chairs” or “all chairs except the leftmost one”. Select can reuse the matches as you refine the request. When it cannot tell the order, it sends the original description to the model. Check the selection overlay if objects overlap or one is missing.
+
+A short description of a garment on its own, a specified group like “the two leftmost chairs”, or quoted wording like “the word ‘OPEN’” limits the attached-parts search. This helps keep the wearer, a third object, or adjacent lettering out of the selection.
 
 ## Find or add a ComfyUI server
 
@@ -66,9 +94,15 @@ An existing `selection-engine.json` adds **Local WeVisOne** to the Select picker
 
 ### Automatic Edit
 
-**Automatic** in Edit's Model menu makes two edits with the two models that rated best together for the kind of edit, names the model under each thumbnail, and you keep the better one. Qwen goes first for a new colour, material, pattern or lettering, FIBO Turbo for a new or different object, and an edit of the whole picture uses Qwen and H3. FIBO runs in the mode that suits the edit (Preserve keeps the object's shape and gives it a new look, Replace draws a different one) and in the other mode as a third result. Something added "here" in a box you drew gets FIBO Replace twice and Qwen told where the box is. Automatic is offered where the engine has two of Qwen, FIBO and H3, and it is the choice until you pick a model.
+**Automatic** in Edit's Model menu picks complementary methods and labels each result. For an appearance change it usually starts with Qwen. For a new or replacement object it usually starts with FIBO Turbo. Whole-picture edits use Qwen and H3. When FIBO is available you can compare Preserve and Replace, or two replacement seeds for a new object in a box. Automatic appears when at least two of the three model families are available. You can always select a model yourself.
+
+For an object swap with the default settings, a preview may appear before the other options finish. Automatic can put Qwen first for a large subject, a weak replacement, a repair that spills beyond your selection or one with excessive detail. You can still compare all the results.
 
 Automatic runs with the settings its edits were rated with (Auto-feather, FIBO's boundary match and context), whatever is saved in the panel, and saves nothing. It also gives the edit room: a tight object selection is grown so that Auto-feather's soft band lies outside the object, and a different object (a scooter for a bicycle) gets the hull of the old one's outline, a little enlarged. Pick a model yourself to use reference images or one model only. Keep and Discard add one line to `edit-choices.jsonl` in the profile with the models offered and the one kept; no pixels or prompts are stored.
+
+For lettering, select the letters and try **Change the word COFFEE to MATCHA**. If the mask traces a single line of contrasting letters, Automatic can include the spaces inside that line. For mixed case or several words, quote both strings, as in **Replace the text “Day One” with “Day Two”**. For precise control, select the desired area and choose a specific model.
+
+Some edits offer an additional **Local color** or **Local text** result. These run on the CPU when the original pixels and the instruction are suitable. Local text uses available system fonts for simple block capitals. Check letter shapes, old ink and edge colour before keeping a result. The normal model results remain available. A completed thumbnail can appear in the existing progress area while the other versions render. The first preview can differ from the final first choice.
 
 ### Outpaint a grown canvas
 
@@ -81,7 +115,9 @@ An area counts as empty canvas by what its pixels show: one flat colour, or noth
 ### Remove an object
 
 1. Lasso the whole object and a narrow margin of background. Leave some unselected background for OpenFill to sample. With **With its shadow and reflection** ticked (it is by default), the object's own shadow and reflection are found and removed with it; otherwise include them in the selection.
-2. Open **Remove**. Under **Kind of removal**, **Automatic** makes two repairs when the selected engine offers RORem, FLUX 3 Image Klein, Qwen Image Lightning and LaMa: it runs the methods artists rated best for a selection of that size (two RORem variations under 1% of the picture; from 1% up, FLUX 3's repair first with RORem beside it), replaces a repair that left the object in place, and names the method under each result. An engine with only some of those methods makes as many repairs as the ones rated for the selection's size can, and the advice under **Kind of removal** says how many for each size. Where none of them is installed and shown for that size, it uses MiniMax H3 Image when that is available and visible on the engine. Otherwise it samples the colors, edges and texture around the selection and suggests an available **Method**. You can pick a kind of removal or choose a **Method** yourself. Where the engine also has [Ideogram 4.6 Dev](#ideogram-46-dev), Automatic adds its repair once a selection covers 1% of the picture, so you choose among three there. On an engine that has Ideogram and none of the other rated methods for a selection that size, the method chosen as just described (H3, or the one the surroundings suggest) makes the repair and Ideogram's is shown beside it.
+2. Open **Remove** and choose **Automatic** under **Kind of removal**. When the models are available, the usual two repairs for a selection under 1% of the picture come from RORem and LaMa. Without LaMa, Automatic can use two RORem variations. For larger selections the usual pair is FLUX 3 and RORem, with [Ideogram 4.6 Dev](#ideogram-46-dev) as a third when available. A broad subject can put Ideogram first. A thin object crossing a quiet background can put RORem first. The engine skips a repair that kept the grey guide and tries other methods if an object remains. If only some models are available, **Kind of removal** explains the choices. When none of the usual methods is available, Automatic can use H3 or choose a method based on the surrounding picture.
+
+   For large objects on a graded backdrop, stripes or a repeating print, Automatic can show a Local preview early. It checks the proposed repair against the visible background and needs enough exposed pattern to confirm a repeat. The model alternatives still run. Leave **With its shadow and reflection** on to catch a dark contact shadow under the object. Turn it off if a neighbouring detail needs to stay outside the repair.
 3. Choose **Variations** (1–5), press **Remove**, then click each result thumbnail to compare it on the canvas. You can also run another method on the same selection to add alternatives.
 4. Choose **Keep** under the result you want, or **Discard** to return to the original.
 
@@ -211,17 +247,21 @@ For SDXL out of the box, use the [managed engine](#managed-engine-models). Edit 
 
 ### Reference images and panel layout
 
-Choose a reference-capable model and use **Reference Images** to attach up to 15 PNG, JPEG, or WebP files (four for MiniMax H3 Image). Drop files onto the reference drop area in the Windows panel or browser view, or click **Add reference images** to choose them. The target document is image 1. In a Qwen prompt, use `<image2>`, `<image3>`, and so on for the attachments. FIBO uses `<image_2>`, `<image_3>`, and so on. MiniMax H3 Image uses `<Picture 1>` for the target and `<Picture 2>`, `<Picture 3>`, and so on for attachments. The reference list shows the current labels and supports reordering and removal. Attachments are kept for the current companion session.
+**Generate with references.** Choose **Reference → + Add image** in Canvas, or open **Reference Images** in the browser panel. Attach PNG, JPEG or WebP files in prompt order. The first attachment is image 1. Qwen uses `<image1>`, FIBO uses `<image_1>` and MiniMax H3 uses `<Picture 1>`. With FLUX and Ideogram, describe the images in order. The open document still determines placement for a new layer. Its pixels are never attached automatically.
 
-Open **Manage Models** to control which models appear in the main dropdown. Click a section header to expand or collapse it, or drag its grip to move the section. OpenFill saves the section order, collapsed state, and model visibility in your profile.
+OpenFill accepts up to 15 images with Qwen Image 2.1 or FIBO 2.0, five with MiniMax H3 Image, and four with FLUX 3 Klein or Ideogram 4.6 when the selected engine has the necessary nodes. The list is session-only and separate from Edit. Automatic checks that one visible model can take the full list. Attachments go to the selected ComfyUI server. Cloud providers are skipped for these requests.
 
-Changes in **Generation** apply when you click **Generate** or press Enter in the prompt. OpenFill saves those choices once it accepts the job.
+**Choose where a model appears.** In **Manage models**, leave a model on **Global** to show or hide it everywhere it works. Switch to **Per mode** and check only the tools that should offer it. For a Generate-only model, leave just **Generate** checked. Automatic follows these choices. Expand shares Edit visibility. Select uses its own engine and has no model picker. Switching back to Global shows the model if any mode was checked. Existing global choices are preserved until you change them.
+
+For **Edit**, choose a reference-capable model and use **Reference Images** to attach up to 15 PNG, JPEG, or WebP files (four for MiniMax H3 Image). Drop files onto the reference drop area in the Windows panel or browser view, or click **Add reference images** to choose them. The target document is image 1. In a Qwen prompt, use `<image2>`, `<image3>`, and so on for the attachments. FIBO uses `<image_2>`, `<image_3>`, and so on. MiniMax H3 Image uses `<Picture 1>` for the target and `<Picture 2>`, `<Picture 3>`, and so on for attachments. The reference list shows the current labels and supports reordering and removal. Attachments are kept for the current companion session.
+
+Open **Settings → Manage models** to control global and per-mode model visibility. Drag the Canvas toolbars to move them or choose **Settings → Toolbar placement** to reset them.
+
+Open **Settings → Generation** and click **Save settings** to change the defaults for future jobs.
 
 **Auto-feather selection** in **Generation** softens the layer mask inward, so the transition blends into the original along the selection edge. Adjust **Auto-feather area (%)** to control the amount. Pixels outside the selection stay untouched.
 
-<img src="../docs/screenshots/photocraft-edit-0.20.3.png" width="420" alt="OpenFill 0.20.3 Edit with a labeled teapot reference, saved Qwen Lightning result, and Keep, Keep all and Discard controls.">
-
-Current browser panel replaying a saved Qwen Lightning edit. [Demo inputs from LightX2V](https://huggingface.co/lightx2v/Qwen-Image-2.1-Lightning-v2-RL#multi-reference-generation-1)
+[Archived browser example of a Qwen Lightning edit](https://github.com/Omegadarling/OpenFill-s-Baby/blob/photocraft-v0.43.1/docs/screenshots/photocraft-edit-0.20.3.png) · [Demo inputs from LightX2V](https://huggingface.co/lightx2v/Qwen-Image-2.1-Lightning-v2-RL#multi-reference-generation-1)
 
 ## What you need
 
@@ -237,12 +277,10 @@ Current browser panel replaying a saved Qwen Lightning edit. [Demo inputs from L
 1. Install PhotoCraft (the `.msi`).
 2. If you already have ComfyUI, you can use its Python without installing another one; see [using ComfyUI's Python](#use-comfyuis-python). Otherwise, install Python from [python.org](https://www.python.org/downloads/windows/).
 3. Unzip the [fork installer](https://github.com/Omegadarling/OpenFill-s-Baby/releases/latest) and double-click **Install OpenFill for PhotoCraft.cmd**. It adds **PhotoCraft with OpenFill** to the Start menu and the desktop.
-4. Open **PhotoCraft with OpenFill**. PhotoCraft opens with the OpenFill panel next to it.
-5. For the managed engine, the panel asks for what's missing:
-   - **AI engine not found**: press **Download ComfyUI**. It downloads and unpacks in the background (a few minutes) into `%LOCALAPPDATA%\OpenFill\ComfyUI`. With an AMD card it gets ComfyUI's version for AMD cards. If you already have ComfyUI, press **Choose folder** instead and pick the folder that has `main.py` in it (or the portable folder).
-   - **No models installed**: press **Open model manager**. LaMa (removing things, 0.2 GB) and DreamShaper 8 Inpainting (fill, expand and create, 2 GB) cover every tool.
-
-Open the **Manage Models** section to manage available models. The **Open model manager** button on the first run also opens that section.
+4. Open **PhotoCraft with OpenFill**. The Canvas controls appear over PhotoCraft.
+5. For the managed engine, open **Settings → Computer → Local setup**.
+   - **AI engine not found**: press **Download ComfyUI**. It downloads and unpacks in the background (a few minutes) into `%LOCALAPPDATA%\OpenFill\ComfyUI`. With an AMD card it gets ComfyUI's version for AMD cards. If you already have ComfyUI, press **Browse** and pick the folder that has `main.py` in it (or the portable folder).
+   - **No models installed**: open **Settings → Manage models**. LaMa (removing things, 0.2 GB) and DreamShaper 8 Inpainting (fill, expand and create, 2 GB) cover every tool.
 
 If the selected Python has no Tk, the OpenFill panel opens in a tab in your default browser. PhotoCraft stays in its own window. No browser is installed or chosen for you. See [using ComfyUI's Python](#use-comfyuis-python).
 
@@ -270,7 +308,7 @@ OPENFILL_PYTHON="$HOME/ComfyUI/.venv/bin/python" sh install.sh
 
 Change the example path to match your installation. A virtual environment may be named `venv` instead of `.venv`; Windows virtual environments use `Scripts\python.exe`. Paths with spaces work. The launcher remembers the chosen Python. If you move or remove that environment, rerun the installer with its new path.
 
-With Tk available, OpenFill shows its separate panel. Without Tk, it opens the same controls in a normal tab in your default browser on all three platforms. The page runs locally. Keep PhotoCraft open while using it. To try this without installing launchers on macOS or Linux, set the same variable and run `sh openfill-photocraft.sh`.
+With Tk available, OpenFill shows the movable Canvas controls. Without Tk, it opens the browser interface in a normal tab in your default browser on all three platforms. The page runs locally. Keep PhotoCraft open while using it. To try this without installing launchers on macOS or Linux, set the same variable and run `sh openfill-photocraft.sh`.
 
 ### After updating PhotoCraft
 
@@ -305,7 +343,7 @@ Make a selection in OpenFill's Select mode or in PhotoCraft. In Edit, type the c
 
 | Mode | What it does |
 |---|---|
-| Generate | Makes a picture from your description alone, as a new layer in the open image (the whole canvas, or the selection with the selection as its mask) or as a new image when none is open. |
+| Generate | Makes a picture from your description and optional reference images, as a new layer in the open image (the whole canvas, or the selection with the selection as its mask) or as a new image when none is open. |
 | Select | Click or describe an object, add or subtract matches, or grow the current selection. |
 | Edit | Edits the selected region on an existing ComfyUI. Attach references with Qwen 2.1 or FIBO 2.0, or use a verified SDXL checkpoint for a prompt-based selection edit. |
 | Edit → Fill | Fills the selection from your prompt, or from the surroundings with no prompt. Up to 5 variations. |
